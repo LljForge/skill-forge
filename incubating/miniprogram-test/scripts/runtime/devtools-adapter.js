@@ -22,6 +22,19 @@ function withTimeout(promise, timeoutMs, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+function withAutomationReadTimeout(promise, timeoutMs, operation) {
+  let timer;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`自动化读取超时：${operation}`);
+      error.code = 'AUTOMATION_READ_TIMEOUT';
+      error.category = 'automation';
+      reject(error);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 function isPortAvailable(port, {
   host = '127.0.0.1',
   serverFactory = () => net.createServer(),
@@ -66,7 +79,10 @@ function isColdStartHandshakeError(error) {
 }
 
 function looksLikeSelector(target) {
-  return /^[.#[]/.test(target) || target.includes(' ') || target.includes('>');
+  return /^[.#[]/.test(target)
+    || target.includes(' ')
+    || target.includes('>')
+    || /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/.test(target);
 }
 
 function diagnosticMessage(value, depth = 0) {
@@ -83,13 +99,24 @@ function diagnosticMessage(value, depth = 0) {
     .join(' ');
 }
 
-async function findByText(page, expectedText, { requireUnique = true } = {}) {
+async function findByText(page, expectedText, {
+  requireUnique = true,
+  timeoutMs = 30_000,
+} = {}) {
   const expected = String(expectedText).replace(/\s+/g, ' ').trim();
   for (const selector of TEXT_SELECTORS) {
-    const elements = await page.$$(selector);
+    const elements = await withAutomationReadTimeout(
+      page.$$(selector),
+      timeoutMs,
+      '选择器批量查询',
+    );
     const matches = [];
     for (const element of elements) {
-      const text = String(await element.text()).replace(/\s+/g, ' ').trim();
+      const text = String(await withAutomationReadTimeout(
+        element.text(),
+        timeoutMs,
+        '元素文本读取',
+      )).replace(/\s+/g, ' ').trim();
       if (text === expected) matches.push(element);
     }
     if (matches.length > 1 && requireUnique) {
@@ -102,10 +129,17 @@ async function findByText(page, expectedText, { requireUnique = true } = {}) {
   return null;
 }
 
-async function findElement(page, target, { requireUnique = true } = {}) {
+async function findElement(page, target, {
+  requireUnique = true,
+  timeoutMs = 30_000,
+} = {}) {
   if (looksLikeSelector(target)) {
     if (typeof page.$$ === 'function') {
-      const elements = await page.$$(target);
+      const elements = await withAutomationReadTimeout(
+        page.$$(target),
+        timeoutMs,
+        '选择器批量查询',
+      );
       if (elements.length > 1 && requireUnique) {
         const error = new Error(`选择器“${target}”匹配到多个元素`);
         error.code = 'ELEMENT_AMBIGUOUS';
@@ -113,11 +147,88 @@ async function findElement(page, target, { requireUnique = true } = {}) {
       }
       if (elements.length > 0) return elements[0];
     }
-    const element = typeof page.$ === 'function' ? await page.$(target) : null;
+    const element = typeof page.$ === 'function'
+      ? await withAutomationReadTimeout(page.$(target), timeoutMs, '选择器单元素查询')
+      : null;
     if (element) return element;
     return null;
   }
-  return findByText(page, target, { requireUnique });
+  return findByText(page, target, { requireUnique, timeoutMs });
+}
+
+function normalizeText(value) {
+  return String(value).replace(/\s+/g, ' ').trim();
+}
+
+async function findRuntimeDataMatches(page, selectorPath, runtimeValue, match, timeoutMs) {
+  let contexts = [page];
+  for (const selector of selectorPath) {
+    const next = [];
+    for (const context of contexts) {
+      if (!context || typeof context.$$ !== 'function') continue;
+      const matches = await withAutomationReadTimeout(
+        context.$$(selector),
+        timeoutMs,
+        '运行时数据选择器查询',
+      );
+      if (Array.isArray(matches)) next.push(...matches);
+    }
+    contexts = next;
+    if (contexts.length === 0) return [];
+  }
+  const expected = normalizeText(runtimeValue);
+  const matched = [];
+  for (const element of contexts) {
+    if (!element || typeof element.text !== 'function') continue;
+    const actual = normalizeText(await withAutomationReadTimeout(
+      element.text(),
+      timeoutMs,
+      '运行时数据元素文本读取',
+    ));
+    if ((match === 'exact' && actual === expected) || (match === 'suffix' && actual.endsWith(expected))) {
+      matched.push(element);
+    }
+  }
+  return matched;
+}
+
+function validateSelectorPath(selectorPath) {
+  if (
+    !Array.isArray(selectorPath)
+    || selectorPath.length < 1
+    || selectorPath.length > 4
+    || selectorPath.some((selector) => typeof selector !== 'string' || selector.trim() === '')
+  ) {
+    const error = new Error('选择器路径无效');
+    error.code = 'SELECTOR_PATH_INVALID';
+    error.category = 'automation';
+    throw error;
+  }
+}
+
+async function findUniqueSelectorPathElement(page, selectorPath, timeoutMs) {
+  let context = page;
+  for (let index = 0; index < selectorPath.length; index += 1) {
+    if (!context || typeof context.$$ !== 'function') {
+      return { element: null, missingLayer: index + 1 };
+    }
+    const matches = await withAutomationReadTimeout(
+      context.$$(selectorPath[index]),
+      timeoutMs,
+      '选择器路径查询',
+    );
+    if (matches.length > 1) {
+      const error = new Error(`选择器路径第 ${index + 1} 层匹配到多个元素`);
+      error.code = 'SELECTOR_PATH_ELEMENT_AMBIGUOUS';
+      error.category = 'automation';
+      throw error;
+    }
+    if (matches.length === 0) {
+      return { element: null, missingLayer: index + 1 };
+    }
+    [context] = matches;
+  }
+  return { element: context, missingLayer: null };
 }
 
 function createDevtoolsAdapter({
@@ -266,7 +377,7 @@ function createDevtoolsAdapter({
     const deadline = Date.now() + assertionTimeoutMs;
     do {
       const page = await currentPage();
-      const element = await findElement(page, target, { requireUnique });
+      const element = await findElement(page, target, { requireUnique, timeoutMs });
       if (element) return element;
       const remaining = deadline - Date.now();
       if (remaining > 0) await wait(Math.min(assertionPollMs, remaining));
@@ -275,6 +386,33 @@ function createDevtoolsAdapter({
     if (failureCode) error.code = failureCode;
     if (failureCategory) error.category = failureCategory;
     throw error;
+  }
+
+  async function waitForSelectorPath(selectorPath) {
+    validateSelectorPath(selectorPath);
+    const deadline = Date.now() + assertionTimeoutMs;
+    let missingLayer = 1;
+    do {
+      const page = await currentPage();
+      const resolved = await findUniqueSelectorPathElement(page, selectorPath, timeoutMs);
+      if (resolved.element) return resolved.element;
+      missingLayer = resolved.missingLayer;
+      const remaining = deadline - Date.now();
+      if (remaining > 0) await wait(Math.min(assertionPollMs, remaining));
+    } while (Date.now() < deadline);
+    const error = new Error(`未找到选择器路径第 ${missingLayer} 层对应的唯一元素`);
+    error.code = 'SELECTOR_PATH_ELEMENT_NOT_FOUND';
+    error.category = 'automation';
+    throw error;
+  }
+
+  function assertElementAction(element, action) {
+    if (!element || typeof element[action] !== 'function') {
+      const error = new Error(`选择器路径最终元素不支持 ${action} 动作`);
+      error.code = 'SELECTOR_PATH_ACTION_UNSUPPORTED';
+      error.category = 'automation';
+      throw error;
+    }
   }
 
   async function waitForDiagnostic(kind, messageIncludes) {
@@ -364,6 +502,67 @@ function createDevtoolsAdapter({
       await withTimeout(element.tap(), timeoutMs, `点击元素超时：${target}`);
     },
 
+    async tapByRuntimeData(selectorPath, runtimeValue, { dataKey, match } = {}) {
+      if (
+        !Array.isArray(selectorPath)
+        || selectorPath.length < 1
+        || selectorPath.length > 4
+        || selectorPath.some((selector) => typeof selector !== 'string' || selector.trim() === '')
+      ) {
+        const error = new Error('运行时数据选择器路径无效');
+        error.code = 'RUNTIME_DATA_INVALID';
+        error.category = 'automation';
+        throw error;
+      }
+      if (typeof runtimeValue !== 'string' || normalizeText(runtimeValue) === '') {
+        const error = new Error(`运行时测试数据无效：${dataKey || 'unknown'}`);
+        error.code = 'RUNTIME_DATA_INVALID';
+        error.category = 'automation';
+        throw error;
+      }
+      if (!['exact', 'suffix'].includes(match)) {
+        const error = new Error('运行时数据匹配模式无效');
+        error.code = 'RUNTIME_DATA_INVALID';
+        error.category = 'automation';
+        throw error;
+      }
+
+      const deadline = Date.now() + assertionTimeoutMs;
+      do {
+        const page = await currentPage();
+        const matches = await findRuntimeDataMatches(
+          page,
+          selectorPath,
+          runtimeValue,
+          match,
+          timeoutMs,
+        );
+        if (matches.length > 1) {
+          const error = new Error(`运行时数据匹配到多个元素：${dataKey || 'unknown'}`);
+          error.code = 'RUNTIME_DATA_ELEMENT_AMBIGUOUS';
+          error.category = 'automation';
+          throw error;
+        }
+        if (matches.length === 1) {
+          await withTimeout(matches[0].tap(), timeoutMs, `点击运行时数据匹配元素超时：${dataKey || 'unknown'}`);
+          return;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining > 0) await wait(Math.min(assertionPollMs, remaining));
+      } while (Date.now() < deadline);
+
+      const error = new Error(`未找到唯一的运行时数据匹配元素：${dataKey || 'unknown'}`);
+      error.code = 'RUNTIME_DATA_ELEMENT_NOT_FOUND';
+      error.category = 'automation';
+      throw error;
+    },
+
+    async tapBySelectorPath(selectorPath) {
+      const element = await waitForSelectorPath(selectorPath);
+      assertElementAction(element, 'tap');
+      await withTimeout(element.tap(), timeoutMs, '点击选择器路径元素超时');
+    },
+
     async commit(target, { commitId } = {}) {
       if (!looksLikeSelector(target) || !/^[.#[]/.test(target)) {
         const error = new Error(`提交动作必须使用稳定选择器：${target}`);
@@ -386,9 +585,36 @@ function createDevtoolsAdapter({
       }
     },
 
+    async commitBySelectorPath(selectorPath, { commitId } = {}) {
+      let element;
+      try {
+        element = await waitForSelectorPath(selectorPath);
+        assertElementAction(element, 'tap');
+      } catch (error) {
+        error.commitDispatched = false;
+        throw error;
+      }
+      try {
+        await withTimeout(element.tap(), timeoutMs, `提交动作超时：${commitId || 'selector-path'}`);
+      } catch (error) {
+        error.commitDispatched = true;
+        throw error;
+      }
+    },
+
     async fill(target, value) {
       const element = await waitForElement(target, `未找到可输入元素：${target}`);
       await withTimeout(element.input(value), timeoutMs, `输入元素超时：${target}`);
+    },
+
+    async fillBySelectorPath(selectorPath, value, { dataKey } = {}) {
+      const element = await waitForSelectorPath(selectorPath);
+      assertElementAction(element, 'input');
+      await withTimeout(
+        element.input(value),
+        timeoutMs,
+        `输入选择器路径元素超时：${dataKey || 'runtime-data'}`,
+      );
     },
 
     async expectText(expectedText) {

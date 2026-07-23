@@ -2,10 +2,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { fork } = require('node:child_process');
 const test = require('node:test');
 const skillRoot = require('./skill-root');
 
-const { prepareSession, runSession } = require(path.join(skillRoot, 'scripts/runtime/session'));
+const {
+  finalizeInterruptedSession,
+  prepareSession,
+  runSession,
+} = require(path.join(skillRoot, 'scripts/runtime/session'));
+const { claimExecution } = require(path.join(skillRoot, 'scripts/runtime/artifact-integrity'));
+const { createExecutionJournal } = require(path.join(skillRoot, 'scripts/runtime/execution-journal'));
+const { createReconciliation, sha256File } = require(path.join(skillRoot, 'scripts/runtime/reconciliation'));
 
 function temporaryOutput() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-testing-lite-'));
@@ -27,7 +35,9 @@ function createAdapter({
       const error = new Error(`${name} 失败`);
       error.category = failureCategory || 'infrastructure';
       if (failureCode) error.code = failureCode;
-      if (name === 'commit') error.commitDispatched = commitDispatched;
+      if (name === 'commit' || name === 'commitBySelectorPath') {
+        error.commitDispatched = commitDispatched;
+      }
       throw error;
     }
   };
@@ -41,8 +51,12 @@ function createAdapter({
     open: (route) => invoke('open', route),
     arrangePageData: (data) => invoke('arrangePageData', data),
     tap: (target) => invoke('tap', target),
+    tapByRuntimeData: (selectorPath, value, options) => invoke('tapByRuntimeData', selectorPath, value, options),
+    tapBySelectorPath: (selectorPath) => invoke('tapBySelectorPath', selectorPath),
     commit: (target, options) => invoke('commit', target, options),
+    commitBySelectorPath: (selectorPath, options) => invoke('commitBySelectorPath', selectorPath, options),
     fill: (target, value) => invoke('fill', target, value),
+    fillBySelectorPath: (selectorPath, value, options) => invoke('fillBySelectorPath', selectorPath, value, options),
     expectText: (value) => invoke('expectText', value),
     expectVisible: (target) => invoke('expectVisible', target),
     expectDiagnostic: async (kind, messageIncludes) => {
@@ -62,6 +76,54 @@ function runPrepared(prepared, options = {}) {
     reportDir: prepared.reportDir,
     contractDigest: prepared.plan.contractDigest,
     ...options,
+  });
+}
+
+function recoverySnapshot({ mode = 'stateful', commitIds = ['send-code', 'confirm-sign'] } = {}) {
+  return {
+    case: {
+      mode,
+      inputSource: 'provided-spec',
+      evidenceLevels: ['runtime-ui'],
+      screenshotPolicy: 'safe-only',
+      cleanupPolicy: mode === 'stateful' ? 'not-allowed' : 'not-applicable',
+      identityRequired: mode !== 'read-only',
+      stateChangeCount: mode === 'stateful' ? 2 : 0,
+      arrangementIds: [],
+      commitIds: mode === 'stateful' ? commitIds : [],
+      verificationLayers: [{ layer: 'runtime-ui', status: 'planned' }],
+      submissionPolicy: mode === 'stateful' ? {
+        uiAttempts: 1,
+        clientReplayRisk: 'possible',
+        networkAttemptsObservable: false,
+        reason: '认证刷新后存在客户端重放风险',
+      } : null,
+    },
+    contract: {
+      preparedDigest: 'sha256:recovery-contract',
+      actualDigest: 'sha256:recovery-contract',
+      approvedDigest: mode === 'stateful' ? 'sha256:recovery-contract' : null,
+      approvalBound: mode === 'stateful',
+    },
+    runtime: {
+      skillVersion: '0.13.0',
+      nodeVersion: process.version,
+      nodeBootstrap: 'current-process',
+      adapter: 'devtools',
+      executionMode: 'real-devtools',
+      devtoolsCliSource: 'standard',
+    },
+    startedAt: new Date().toISOString(),
+  };
+}
+
+function recoveryClaim(reportDir, snapshot = recoverySnapshot()) {
+  return claimExecution({
+    reportDir,
+    contractDigest: 'sha256:recovery-contract',
+    caseId: 'TC-INTERRUPTED-001',
+    skillVersion: '0.13.0',
+    recoverySnapshot: snapshot,
   });
 }
 
@@ -139,6 +201,82 @@ const statefulSpec = {
   ],
 };
 
+const runtimeSelectionSpec = {
+  ...readOnlySpec,
+  id: 'TC-RUNTIME-SELECTION-001',
+  title: '按运行时数据选择列表项',
+  mode: 'authenticated-read',
+  testData: {
+    bankCardSuffix: {
+      env: 'MINIPROGRAM_TEST_BANK_CARD_SUFFIX',
+      sensitive: true,
+      description: '银行卡尾号',
+    },
+    productName: {
+      env: 'MINIPROGRAM_TEST_PRODUCT_NAME',
+      sensitive: false,
+      description: '产品名称',
+    },
+  },
+  steps: [
+    { action: 'open', path: '/pages/example/select' },
+    {
+      action: 'tapByRuntimeData',
+      selectorPath: ['.card-list', '.card-item', '.card-number'],
+      dataKey: 'bankCardSuffix',
+      match: 'suffix',
+    },
+    {
+      action: 'tapByRuntimeData',
+      selectorPath: ['van-picker', '.van-picker__column', '.van-picker-column__item'],
+      dataKey: 'productName',
+      match: 'exact',
+    },
+  ],
+};
+
+const nestedStatefulSpec = {
+  ...statefulSpec,
+  id: 'TC-NESTED-STATEFUL-001',
+  title: '嵌套组件验证码签约',
+  stateChanges: ['发送一次验证码请求', '创建银行卡签约关系'],
+  testData: {
+    verificationCode: {
+      env: 'MINIPROGRAM_TEST_VERIFICATION_CODE',
+      sensitive: true,
+      description: '模拟验证码',
+    },
+  },
+  steps: [
+    { action: 'open', path: '/subpackages/contract/sign-card/sign-card' },
+    {
+      action: 'commitBySelectorPath',
+      commitId: 'send-verification-code',
+      selectorPath: ['.add-card-container', '[slot="button"]', 'button'],
+    },
+    { action: 'expectDiagnostic', kind: 'toast', messageIncludes: '验证码已发送' },
+    {
+      action: 'fillBySelectorPath',
+      selectorPath: ['.add-card-container', '[placeholder="请输入6位验证码"]', 'input'],
+      dataKey: 'verificationCode',
+    },
+    {
+      action: 'tapBySelectorPath',
+      selectorPath: ['.agreement-readlogo'],
+    },
+    {
+      action: 'tapBySelectorPath',
+      selectorPath: ['van-dialog', 'van-button', 'button'],
+    },
+    {
+      action: 'commitBySelectorPath',
+      commitId: 'confirm-sign',
+      selectorPath: ['.add-card-container', '[custom-class="footer-button confirm-button"]', 'button'],
+    },
+    { action: 'expectDiagnostic', kind: 'toast', messageIncludes: '签约成功' },
+  ],
+};
+
 const authenticatedReadSpec = {
   ...readOnlySpec,
   id: 'TC-BANK-READ-001',
@@ -174,6 +312,14 @@ test('准备只读会话只生成方案、可读脚本和报告目录', () => {
   });
 
   assert.equal(prepared.plan.stateChangeApprovalRequired, false);
+  assert.deepEqual(prepared.plan.executionControl, {
+    supervision: 'supervised',
+    identityPolicy: 'current-session-allowed',
+    dataPolicy: 'user-approved',
+    concurrencyPolicy: 'human-serialized',
+    leaseEnv: null,
+  });
+  assert.equal(prepared.plan.unattendedApprovalRequired, false);
   assert.equal(prepared.plan.retry, 'never');
   assert.equal(prepared.plan.attempts, 1);
   assert.match(prepared.plan.contractDigest, /^sha256:[a-f0-9]{64}$/);
@@ -184,12 +330,373 @@ test('准备只读会话只生成方案、可读脚本和报告目录', () => {
   assert.match(planText, /首页公开信息展示/);
   assert.match(planText, /pages\/home\/index\.js/);
   assert.match(planText, /current-devtools-session/);
+  assert.match(planText, /supervised/);
+  assert.match(planText, /human-serialized/);
   assert.match(planText, /后台.*未验证/);
   assert.match(planText, new RegExp(prepared.plan.contractDigest));
   assert.equal(
     path.relative(outputRoot, prepared.casePath),
     path.join('cases', '20260721T100000', 'TC-HOME-001.js'),
   );
+});
+
+test('运行时数据选择写入绑定契约但不持久化真实值', async () => {
+  const outputRoot = temporaryOutput();
+  const prepared = prepareSession({
+    spec: runtimeSelectionSpec,
+    outputRoot,
+    runId: '20260723T100000',
+  });
+  const caseSource = fs.readFileSync(prepared.casePath, 'utf8');
+  const planSource = fs.readFileSync(prepared.planPath, 'utf8');
+  const runtimeValues = {
+    bankCardSuffix: '9182',
+    productName: '运行时专用产品',
+  };
+
+  assert.match(caseSource, /t\.tapByRuntimeData\('bankCardSuffix', \["\.card-list","\.card-item","\.card-number"\], 'suffix'\)/);
+  assert.deepEqual(prepared.plan.steps[1].selectorPath, ['.card-list', '.card-item', '.card-number']);
+  assert.equal(prepared.plan.steps[1].dataKey, 'bankCardSuffix');
+  assert.equal(prepared.plan.steps[1].match, 'suffix');
+  assert.match(planSource, /选择器路径/);
+  assert.match(planSource, /数据：bankCardSuffix；匹配：`suffix`/);
+  assert.doesNotMatch(caseSource, /9182|运行时专用产品/);
+  assert.doesNotMatch(planSource, /9182|运行时专用产品/);
+
+  const adapter = createAdapter();
+  const result = await runPrepared(prepared, { adapter, runtimeData: runtimeValues });
+  const persisted = [
+    JSON.stringify(result),
+    fs.readFileSync(path.join(prepared.reportDir, 'execution-journal.jsonl'), 'utf8'),
+    fs.readFileSync(path.join(prepared.reportDir, 'result.json'), 'utf8'),
+    fs.readFileSync(path.join(prepared.reportDir, 'report.md'), 'utf8'),
+    fs.readFileSync(path.join(prepared.reportDir, 'report.html'), 'utf8'),
+  ].join('\n');
+  const journalEvents = fs.readFileSync(
+    path.join(prepared.reportDir, 'execution-journal.jsonl'),
+    'utf8',
+  ).trim().split('\n').map((line) => JSON.parse(line));
+  const actionCheckpoints = journalEvents
+    .filter((event) => event.type.startsWith('action-'))
+    .map((event) => ({ type: event.type, data: event.data }));
+  const selections = adapter.calls.filter(([name]) => name === 'tapByRuntimeData');
+
+  assert.equal(result.executionStatus, 'passed');
+  assert.equal(selections.length, 2);
+  assert.deepEqual(selections[0], [
+    'tapByRuntimeData',
+    ['.card-list', '.card-item', '.card-number'],
+    '9182',
+    { dataKey: 'bankCardSuffix', match: 'suffix' },
+  ]);
+  assert.ok(result.evidence.some((item) => (
+    item.action === 'tapByRuntimeData'
+      && item.dataKey === 'productName'
+      && item.match === 'exact'
+  )));
+  assert.deepEqual(actionCheckpoints, [
+    { type: 'action-starting', data: { actionIndex: 1, action: 'open' } },
+    { type: 'action-completed', data: { actionIndex: 1, action: 'open' } },
+    { type: 'action-starting', data: { actionIndex: 2, action: 'tapByRuntimeData' } },
+    { type: 'action-completed', data: { actionIndex: 2, action: 'tapByRuntimeData' } },
+    { type: 'action-starting', data: { actionIndex: 3, action: 'tapByRuntimeData' } },
+    { type: 'action-completed', data: { actionIndex: 3, action: 'tapByRuntimeData' } },
+  ]);
+  assert.doesNotMatch(persisted, /9182|运行时专用产品/);
+});
+
+test('运行时数据选择在准备阶段校验声明、选择器路径、匹配模式和提交顺序', () => {
+  const outputRoot = temporaryOutput();
+  const invalidSpecs = [
+    {
+      ...runtimeSelectionSpec,
+      id: 'TC-RUNTIME-SELECTION-NO-DATA',
+      testData: {},
+    },
+    {
+      ...runtimeSelectionSpec,
+      id: 'TC-RUNTIME-SELECTION-PATH',
+      steps: runtimeSelectionSpec.steps.map((step) => (
+        step.action === 'tapByRuntimeData' ? { ...step, selectorPath: [] } : step
+      )),
+    },
+    {
+      ...runtimeSelectionSpec,
+      id: 'TC-RUNTIME-SELECTION-MATCH',
+      steps: runtimeSelectionSpec.steps.map((step) => (
+        step.action === 'tapByRuntimeData' ? { ...step, match: 'contains' } : step
+      )),
+    },
+  ];
+
+  assert.throws(
+    () => prepareSession({ spec: invalidSpecs[0], outputRoot, runId: '20260723T100001' }),
+    /dataKey 未在 testData 声明/,
+  );
+  assert.throws(
+    () => prepareSession({ spec: invalidSpecs[1], outputRoot, runId: '20260723T100002' }),
+    /selectorPath 必须包含 1 到 4 个选择器/,
+  );
+  assert.throws(
+    () => prepareSession({ spec: invalidSpecs[2], outputRoot, runId: '20260723T100003' }),
+    /match 只支持 exact 或 suffix/,
+  );
+
+  assert.throws(
+    () => prepareSession({
+      spec: {
+        ...statefulSpec,
+        id: 'TC-RUNTIME-SELECTION-AFTER-COMMIT',
+        testData: {
+          ...statefulSpec.testData,
+          bankCardSuffix: runtimeSelectionSpec.testData.bankCardSuffix,
+        },
+        steps: [
+          ...statefulSpec.steps,
+          runtimeSelectionSpec.steps[1],
+        ],
+      },
+      outputRoot,
+      runId: '20260723T100004',
+    }),
+    /tapByRuntimeData 必须发生在首次 commit 之前/,
+  );
+});
+
+test('嵌套路径交互进入摘要绑定、执行 journal 和报告且不持久化运行时输入', async () => {
+  const outputRoot = temporaryOutput();
+  const prepared = prepareSession({
+    spec: nestedStatefulSpec,
+    outputRoot,
+    runId: '20260723T120000',
+  });
+  const caseSource = fs.readFileSync(prepared.casePath, 'utf8');
+  const planSource = fs.readFileSync(prepared.planPath, 'utf8');
+  const adapter = createAdapter();
+  const verificationCode = '111111';
+
+  assert.match(caseSource, /t\.commitBySelectorPath\('send-verification-code', \["\.add-card-container","\[slot=\\"button\\"\]","button"\]\)/);
+  assert.match(caseSource, /t\.fillBySelectorPath\('verificationCode', \["\.add-card-container","\[placeholder=\\"请输入6位验证码\\"\]","input"\]\)/);
+  assert.match(caseSource, /t\.tapBySelectorPath\(\["van-dialog","van-button","button"\]\)/);
+  assert.equal(prepared.plan.commits.length, 2);
+  assert.deepEqual(prepared.plan.commits[0].selectorPath, [
+    '.add-card-container',
+    '[slot="button"]',
+    'button',
+  ]);
+  assert.match(planSource, /commitBySelectorPath \[send-verification-code\]/);
+  assert.match(planSource, /fillBySelectorPath/);
+
+  const result = await runPrepared(prepared, {
+    adapter,
+    runtimeData: { verificationCode },
+    approveStateChange: true,
+    approvedPlanDigest: prepared.plan.contractDigest,
+  });
+  const persisted = [
+    caseSource,
+    planSource,
+    fs.readFileSync(path.join(prepared.reportDir, 'execution-journal.jsonl'), 'utf8'),
+    fs.readFileSync(path.join(prepared.reportDir, 'result.json'), 'utf8'),
+    fs.readFileSync(path.join(prepared.reportDir, 'report.md'), 'utf8'),
+    fs.readFileSync(path.join(prepared.reportDir, 'report.html'), 'utf8'),
+  ].join('\n');
+
+  assert.equal(result.executionStatus, 'passed');
+  assert.deepEqual(result.commits.map((item) => item.status), ['observed-success', 'observed-success']);
+  assert.deepEqual(
+    adapter.calls.filter(([name]) => name === 'commitBySelectorPath').map((item) => item[1]),
+    [
+      ['.add-card-container', '[slot="button"]', 'button'],
+      ['.add-card-container', '[custom-class="footer-button confirm-button"]', 'button'],
+    ],
+  );
+  assert.deepEqual(
+    adapter.calls.find(([name]) => name === 'fillBySelectorPath'),
+    [
+      'fillBySelectorPath',
+      ['.add-card-container', '[placeholder="请输入6位验证码"]', 'input'],
+      verificationCode,
+      { dataKey: 'verificationCode' },
+    ],
+  );
+  assert.equal(result.evidence.some((item) => item.action === 'fillBySelectorPath' && item.value === '[REDACTED]'), true);
+  assert.doesNotMatch(persisted, new RegExp(verificationCode));
+});
+
+test('嵌套路径动作在准备阶段校验路径、数据声明和提交模式', () => {
+  const outputRoot = temporaryOutput();
+  assert.throws(
+    () => prepareSession({
+      spec: {
+        ...nestedStatefulSpec,
+        id: 'TC-NESTED-PATH-EMPTY',
+        steps: nestedStatefulSpec.steps.map((step) => (
+          step.action === 'tapBySelectorPath' ? { ...step, selectorPath: [] } : step
+        )),
+      },
+      outputRoot,
+      runId: '20260723T120001',
+    }),
+    /selectorPath 必须包含 1 到 4 个选择器/,
+  );
+  assert.throws(
+    () => prepareSession({
+      spec: {
+        ...nestedStatefulSpec,
+        id: 'TC-NESTED-FILL-NO-DATA',
+        testData: {},
+      },
+      outputRoot,
+      runId: '20260723T120002',
+    }),
+    /dataKey 未在 testData 声明/,
+  );
+  assert.throws(
+    () => prepareSession({
+      spec: {
+        ...readOnlySpec,
+        id: 'TC-NESTED-COMMIT-READONLY',
+        steps: [
+          ...readOnlySpec.steps,
+          {
+            action: 'commitBySelectorPath',
+            commitId: 'invalid-readonly-commit',
+            selectorPath: ['.submit', 'button'],
+          },
+        ],
+      },
+      outputRoot,
+      runId: '20260723T120003',
+    }),
+    /只有有状态测试可以声明 commit/,
+  );
+});
+
+test('嵌套提交发出后失败只标记当前提交未知且不执行后续动作', async () => {
+  const prepared = prepareSession({
+    spec: nestedStatefulSpec,
+    outputRoot: temporaryOutput(),
+    runId: '20260723T120004',
+  });
+  const adapter = createAdapter({
+    failOn: 'commitBySelectorPath',
+    commitDispatched: true,
+  });
+
+  const result = await runPrepared(prepared, {
+    adapter,
+    runtimeData: { verificationCode: '111111' },
+    approveStateChange: true,
+    approvedPlanDigest: prepared.plan.contractDigest,
+  });
+
+  assert.equal(result.businessOutcome, 'unknown');
+  assert.deepEqual(result.commits.map((item) => item.status), ['unknown', 'not-attempted']);
+  assert.equal(adapter.calls.filter(([name]) => name === 'commitBySelectorPath').length, 1);
+  assert.equal(adapter.calls.filter(([name]) => name === 'fillBySelectorPath').length, 0);
+  assert.match(
+    fs.readFileSync(path.join(prepared.reportDir, 'execution-journal.jsonl'), 'utf8'),
+    /commit-outcome-unknown/,
+  );
+});
+
+test('嵌套提交路径在点击前失败保持未尝试且记录 not-dispatched', async () => {
+  const prepared = prepareSession({
+    spec: nestedStatefulSpec,
+    outputRoot: temporaryOutput(),
+    runId: '20260723T120005',
+  });
+  const adapter = createAdapter({
+    failOn: 'commitBySelectorPath',
+    commitDispatched: false,
+  });
+
+  const result = await runPrepared(prepared, {
+    adapter,
+    runtimeData: { verificationCode: '111111' },
+    approveStateChange: true,
+    approvedPlanDigest: prepared.plan.contractDigest,
+  });
+
+  assert.equal(result.businessOutcome, 'not-verified');
+  assert.deepEqual(result.commits.map((item) => item.status), ['not-attempted', 'not-attempted']);
+  assert.equal(result.commits[0].uiAttempts, 0);
+  assert.match(
+    fs.readFileSync(path.join(prepared.reportDir, 'execution-journal.jsonl'), 'utf8'),
+    /commit-not-dispatched/,
+  );
+});
+
+test('无人值守租约门禁发生在 Adapter 和执行声明之前且结果不保存租约值', async () => {
+  const outputRoot = temporaryOutput();
+  const spec = {
+    ...readOnlySpec,
+    id: 'TC-UNATTENDED-READ-001',
+    title: '无人值守公开只读门禁',
+    identity: {
+      source: 'dedicated-test-identity',
+      required: true,
+    },
+    executionControl: {
+      supervision: 'unattended',
+      identityPolicy: 'dedicated-test-identity',
+      dataPolicy: 'dedicated-test-data',
+      concurrencyPolicy: 'external-exclusive-lease',
+      leaseEnv: 'MINIPROGRAM_TEST_EXCLUSIVE_LEASE',
+    },
+  };
+  const prepared = prepareSession({
+    spec,
+    outputRoot,
+    runId: '20260723T010000',
+  });
+  const adapter = createAdapter();
+
+  await assert.rejects(
+    runPrepared(prepared, {
+      adapter,
+      approveUnattended: true,
+      approvedPlanDigest: prepared.plan.contractDigest,
+      environment: {},
+    }),
+    (error) => error.code === 'UNATTENDED_LEASE_REQUIRED',
+  );
+  assert.deepEqual(adapter.calls, []);
+  assert.equal(fs.existsSync(path.join(prepared.reportDir, 'execution-claim.json')), false);
+
+  const leaseSecret = 'external-lease-secret-value';
+  const result = await runPrepared(prepared, {
+    adapter,
+    approveUnattended: true,
+    approvedPlanDigest: prepared.plan.contractDigest,
+    environment: {
+      MINIPROGRAM_TEST_EXCLUSIVE_LEASE: leaseSecret,
+    },
+  });
+  assert.equal(result.executionStatus, 'passed');
+  assert.equal(result.businessOutcome, 'not-verified');
+  assert.equal(result.contract.approvalBound, true);
+  assert.equal(result.contract.approvedDigest, prepared.plan.contractDigest);
+  assert.deepEqual(result.executionControl, {
+    supervision: 'unattended',
+    identityPolicy: 'dedicated-test-identity',
+    dataPolicy: 'dedicated-test-data',
+    concurrencyPolicy: 'external-exclusive-lease',
+    approvalBound: true,
+    leaseEvidencePresent: true,
+  });
+  assert.deepEqual(
+    result.executionClaim.recoverySnapshot.case.executionControl,
+    result.executionControl,
+  );
+  const artifacts = [
+    fs.readFileSync(path.join(prepared.reportDir, 'execution-claim.json'), 'utf8'),
+    fs.readFileSync(path.join(prepared.reportDir, 'execution-journal.jsonl'), 'utf8'),
+    fs.readFileSync(path.join(prepared.reportDir, 'report.md'), 'utf8'),
+    fs.readFileSync(path.join(prepared.reportDir, 'result.json'), 'utf8'),
+  ].join('\n');
+  assert.doesNotMatch(artifacts, new RegExp(leaseSecret));
 });
 
 test('准备阶段拒绝不安全产物标识且不允许路径越界', () => {
@@ -389,6 +896,57 @@ test('有状态会话未经明确批准时在 Adapter 启动前阻断', async ()
   assert.equal(fs.existsSync(path.join(prepared.reportDir, 'execution-claim.json')), false);
 });
 
+test('无人值守有状态执行同时绑定状态变化批准和无人值守隔离契约', async () => {
+  const prepared = prepareSession({
+    spec: {
+      ...statefulSpec,
+      id: 'TC-UNATTENDED-STATEFUL-001',
+      identity: {
+        source: 'dedicated-test-identity',
+        required: true,
+      },
+      executionControl: {
+        supervision: 'unattended',
+        identityPolicy: 'dedicated-test-identity',
+        dataPolicy: 'dedicated-test-data',
+        concurrencyPolicy: 'external-exclusive-lease',
+        leaseEnv: 'MINIPROGRAM_TEST_EXCLUSIVE_LEASE',
+      },
+      testData: {
+        cardNumber: {
+          env: 'MINIPROGRAM_TEST_BANK_CARD',
+          sensitive: true,
+          description: '专用测试银行卡号',
+        },
+      },
+    },
+    outputRoot: temporaryOutput(),
+    runId: '20260723T010002',
+  });
+  const adapter = createAdapter();
+  const result = await runPrepared(prepared, {
+    adapter,
+    approveStateChange: true,
+    approveUnattended: true,
+    approvedPlanDigest: prepared.plan.contractDigest,
+    runtimeData: { cardNumber: 'runtime-only-test-value' },
+    environment: {
+      MINIPROGRAM_TEST_EXCLUSIVE_LEASE: 'external-lease-secret',
+    },
+  });
+
+  assert.equal(result.executionStatus, 'passed');
+  assert.equal(result.contract.approvalBound, true);
+  assert.equal(result.executionControl.supervision, 'unattended');
+  assert.equal(result.executionControl.approvalBound, true);
+  assert.equal(result.commits[0].status, 'observed-success');
+  assert.equal(adapter.calls.filter(([name]) => name === 'commit').length, 1);
+  assert.doesNotMatch(
+    fs.readFileSync(path.join(prepared.reportDir, 'result.json'), 'utf8'),
+    /runtime-only-test-value|external-lease-secret/,
+  );
+});
+
 test('获准会话只执行一次并生成不泄露敏感数据的三格式报告', async () => {
   const outputRoot = temporaryOutput();
   const prepared = prepareSession({
@@ -437,7 +995,7 @@ test('获准会话只执行一次并生成不泄露敏感数据的三格式报�
   assert.match(reportText, /声明的状态变化与清理政策/);
   assert.match(reportText, /提交前页面准备与证据边界/);
   assert.match(reportText, /不覆盖 OCR 选图/);
-  assert.match(reportText, /状态变更批准绑定：是/);
+  assert.match(reportText, /状态变更或无人值守批准绑定：是/);
 });
 
 test('缺少执行契约摘要时在加载用例和启动 Adapter 前阻断', async () => {
@@ -538,13 +1096,224 @@ test('同一报告目录只能执行一次且重复调用不会启动 Adapter', 
   assert.equal(secondAdapter.calls.length, 0);
   assert.equal(fs.readFileSync(resultPath, 'utf8'), originalResult);
   const claim = JSON.parse(fs.readFileSync(path.join(prepared.reportDir, 'execution-claim.json'), 'utf8'));
-  assert.equal(claim.schemaVersion, 1);
+  assert.equal(claim.schemaVersion, 2);
   assert.equal(claim.contractDigest, prepared.plan.contractDigest);
   assert.equal(claim.caseId, readOnlySpec.id);
   assert.match(
     fs.readFileSync(path.join(prepared.reportDir, 'report.md'), 'utf8'),
     /单次执行声明：`execution-claim\.json`/,
   );
+});
+
+test('只有新版 claim 时可生成未提交的不可覆盖中断终结结果', () => {
+  const reportDir = temporaryOutput();
+  recoveryClaim(reportDir, recoverySnapshot({ mode: 'read-only', commitIds: [] }));
+
+  const result = finalizeInterruptedSession({ reportDir });
+
+  assert.equal(result.executionStatus, 'failed');
+  assert.equal(result.businessOutcome, 'not-verified');
+  assert.equal(result.failure.code, 'EXECUTION_INTERRUPTED');
+  assert.equal(result.recovery.kind, 'claim-journal-terminalization');
+  assert.ok(fs.existsSync(path.join(reportDir, 'execution-journal.jsonl')));
+  assert.ok(fs.existsSync(path.join(reportDir, 'result.json')));
+  assert.throws(
+    () => finalizeInterruptedSession({ reportDir }),
+    (error) => error.code === 'RUN_ALREADY_TERMINATED',
+  );
+});
+
+test('普通动作中断终结只恢复脱敏 action checkpoint 并保持提交未尝试', () => {
+  const reportDir = temporaryOutput();
+  const snapshot = recoverySnapshot();
+  const executionClaim = recoveryClaim(reportDir, snapshot);
+  const journal = createExecutionJournal({ reportDir, executionClaim, snapshot });
+  journal.record('adapter-starting');
+  journal.record('adapter-started');
+  journal.record('action-starting', { actionIndex: 5, action: 'tapByRuntimeData' });
+
+  const result = finalizeInterruptedSession({ reportDir });
+  const persisted = [
+    fs.readFileSync(path.join(reportDir, 'execution-journal.jsonl'), 'utf8'),
+    fs.readFileSync(path.join(reportDir, 'result.json'), 'utf8'),
+    fs.readFileSync(path.join(reportDir, 'report.md'), 'utf8'),
+  ].join('\n');
+
+  assert.equal(result.recovery.phase, 'action');
+  assert.deepEqual(result.recovery.lastAction, {
+    actionIndex: 5,
+    action: 'tapByRuntimeData',
+    status: 'started',
+  });
+  assert.deepEqual(
+    result.commits.map((item) => [item.status, item.uiAttempts]),
+    [['not-attempted', 0], ['not-attempted', 0]],
+  );
+  assert.doesNotMatch(persisted, /card-list|9868|111111/);
+});
+
+test('提交 write-ahead 事件之后中断只生成 unknown 且后续提交保持未尝试', () => {
+  const reportDir = temporaryOutput();
+  const snapshot = recoverySnapshot();
+  const executionClaim = recoveryClaim(reportDir, snapshot);
+  const journal = createExecutionJournal({ reportDir, executionClaim, snapshot });
+  journal.record('adapter-starting');
+  journal.record('adapter-started');
+  journal.record('commit-dispatching', { commitId: 'send-code' });
+
+  const result = finalizeInterruptedSession({ reportDir });
+
+  assert.equal(result.status, 'unknown');
+  assert.equal(result.businessOutcome, 'unknown');
+  assert.equal(result.executionControl.supervision, 'supervised');
+  assert.equal(result.executionControl.approvalBound, true);
+  assert.equal(result.commits[0].status, 'unknown');
+  assert.equal(result.commits[0].uiAttempts, 1);
+  assert.equal(result.commits[1].status, 'not-attempted');
+  assert.equal(result.commits[1].uiAttempts, 0);
+  assert.match(fs.readFileSync(path.join(reportDir, 'report.md'), 'utf8'), /原执行未恢复或重放：是/);
+});
+
+test('已返回的第一提交在中断终结中仍保持未知并可供逐提交对账', () => {
+  const reportDir = temporaryOutput();
+  const snapshot = recoverySnapshot();
+  const executionClaim = recoveryClaim(reportDir, snapshot);
+  const journal = createExecutionJournal({ reportDir, executionClaim, snapshot });
+  journal.record('adapter-starting');
+  journal.record('adapter-started');
+  journal.record('commit-dispatching', { commitId: 'send-code' });
+  journal.record('commit-returned', { commitId: 'send-code' });
+
+  const result = finalizeInterruptedSession({ reportDir });
+
+  assert.deepEqual(
+    result.commits.map((item) => [item.commitId, item.status]),
+    [['send-code', 'unknown'], ['confirm-sign', 'not-attempted']],
+  );
+  assert.equal(result.businessOutcome, 'unknown');
+
+  const artifactPath = path.join(reportDir, 'backend-readonly.json');
+  const evidencePath = path.join(reportDir, 'reconciliation-evidence.json');
+  fs.writeFileSync(artifactPath, '{"codeIssued":true,"signCreated":false}\n');
+  fs.writeFileSync(evidencePath, `${JSON.stringify({
+    schemaVersion: 1,
+    caseId: result.caseId,
+    summary: '只读后台证据确认第一提交生效，第二提交未执行',
+    commitEffect: 'partial',
+    commitEffects: [
+      { commitId: 'send-code', effect: 'applied', observation: '验证码记录已经创建' },
+      { commitId: 'confirm-sign', effect: 'not-applied', observation: '签约记录不存在' },
+    ],
+    businessOutcome: 'verified',
+    layers: [{
+      layer: 'backend',
+      status: 'verified',
+      method: 'read-only-api',
+      observation: '只读接口确认逐提交最终状态',
+      artifacts: [{ label: '后台只读结果', path: artifactPath, digest: sha256File(artifactPath) }],
+    }],
+  }, null, 2)}\n`);
+  const reconciled = createReconciliation({
+    resultPath: path.join(reportDir, 'result.json'),
+    evidencePath,
+  });
+  assert.equal(reconciled.reconciliation.commitEffect, 'partial');
+  assert.equal(reconciled.reconciliation.reconciledBusinessOutcome, 'verified');
+});
+
+test('真实子进程在提交入口被强制终止后只允许终结 unknown，不重放第二提交', async () => {
+  const outputRoot = temporaryOutput();
+  const prepared = prepareSession({
+    spec: {
+      schemaVersion: 1,
+      id: 'TC-KILLED-001',
+      title: '双提交中断演练',
+      mode: 'stateful',
+      projectPath: '/example/miniprogram',
+      evidenceLevel: 'runtime-ui',
+      screenshotPolicy: 'disabled',
+      stateChanges: ['发送验证码', '确认签约'],
+      cleanupPolicy: 'not-allowed',
+      submissionPolicy: {
+        uiAttempts: 1,
+        clientReplayRisk: 'unknown',
+        networkAttemptsObservable: false,
+        reason: '测试进程中断后的保守结果',
+      },
+      steps: [
+        { action: 'open', path: '/pages/sign/index' },
+        { action: 'commit', commitId: 'send-code', target: '.send-code' },
+        { action: 'commit', commitId: 'confirm-sign', target: '.confirm-sign' },
+      ],
+    },
+    outputRoot,
+    runId: '20260723T010000',
+  });
+  const helper = path.join(__dirname, 'fixtures', 'interrupted-run-child.js');
+  const child = fork(helper, [prepared.casePath, prepared.reportDir, prepared.plan.contractDigest], {
+    env: { ...process.env, MINIPROGRAM_TEST_SKILL_ROOT: skillRoot },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+
+  const outcome = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('等待中断子进程进入提交超时')), 5000);
+    child.on('message', (message) => {
+      if (message.phase === 'unexpected-error') {
+        clearTimeout(timeout);
+        reject(new Error(`${message.code || 'ERROR'}: ${message.message}`));
+        return;
+      }
+      if (message.phase === 'commit-entered') child.kill('SIGKILL');
+    });
+    child.on('exit', (code, signal) => {
+      clearTimeout(timeout);
+      resolve({ code, signal });
+    });
+    child.on('error', reject);
+  });
+  assert.equal(outcome.signal, 'SIGKILL');
+
+  const result = finalizeInterruptedSession({ reportDir: prepared.reportDir });
+  assert.equal(result.businessOutcome, 'unknown');
+  assert.deepEqual(
+    result.commits.map((item) => [item.commitId, item.status, item.uiAttempts]),
+    [['send-code', 'unknown', 1], ['confirm-sign', 'not-attempted', 0]],
+  );
+  const journalText = fs.readFileSync(path.join(prepared.reportDir, 'execution-journal.jsonl'), 'utf8');
+  assert.equal((journalText.match(/commit-dispatching/g) || []).length, 1);
+});
+
+test('旧版 claim 没有 journal 时拒绝猜测性终结', () => {
+  const reportDir = temporaryOutput();
+  fs.writeFileSync(path.join(reportDir, 'execution-claim.json'), `${JSON.stringify({
+    schemaVersion: 1,
+    caseId: 'TC-LEGACY-001',
+    contractDigest: 'sha256:legacy',
+    skillVersion: '0.12.0',
+    claimedAt: new Date().toISOString(),
+  }, null, 2)}\n`);
+
+  assert.throws(
+    () => finalizeInterruptedSession({ reportDir }),
+    (error) => error.code === 'EXECUTION_JOURNAL_REQUIRED',
+  );
+  assert.equal(fs.existsSync(path.join(reportDir, 'result.json')), false);
+});
+
+test('中断 journal 与终结结果都不包含运行时秘密值', () => {
+  const reportDir = temporaryOutput();
+  const snapshot = recoverySnapshot();
+  const executionClaim = recoveryClaim(reportDir, snapshot);
+  const journal = createExecutionJournal({ reportDir, executionClaim, snapshot });
+  journal.record('adapter-starting');
+  finalizeInterruptedSession({ reportDir });
+
+  const allText = [
+    fs.readFileSync(path.join(reportDir, 'execution-journal.jsonl'), 'utf8'),
+    fs.readFileSync(path.join(reportDir, 'result.json'), 'utf8'),
+    fs.readFileSync(path.join(reportDir, 'report.md'), 'utf8'),
+  ].join('\n');
+  assert.doesNotMatch(allText, /4111111111111111|Bearer\s+secret|token=secret/i);
 });
 
 test('并发执行同一报告目录时只有一个调用取得执行声明', async () => {
@@ -618,7 +1387,7 @@ test('报告保留分层证据、CLI 来源并明确未验证的后台层级', a
   assert.equal(result.executionStatus, 'passed');
   assert.equal(result.businessOutcome, 'verified');
   assert.equal(result.runtime.nodeVersion, process.version);
-  assert.match(result.runtime.skillVersion, /^0\.(10|11|12)\./);
+  assert.match(result.runtime.skillVersion, /^0\.(10|11|12|13|14|15|16|17)\./);
   assert.equal(result.supplementalChecks.length, 2);
   assert.equal(result.contract.preparedDigest, result.contract.actualDigest);
   assert.equal(result.contract.approvedDigest, null);
@@ -634,7 +1403,7 @@ test('报告保留分层证据、CLI 来源并明确未验证的后台层级', a
   assert.match(report, /Node 引导：`current-process`/);
   assert.match(report, /补充检查.*2\/2 通过/s);
   assert.match(report, /执行契约/);
-  assert.match(report, /状态变更批准绑定：不适用/);
+  assert.match(report, /状态变更或无人值守批准绑定：不适用/);
   const htmlReport = fs.readFileSync(path.join(prepared.reportDir, 'report.html'), 'utf8');
   assert.match(htmlReport, /开发者工具 CLI 来源：`standard`/);
   const structuredReport = JSON.parse(fs.readFileSync(path.join(prepared.reportDir, 'result.json'), 'utf8'));

@@ -5,12 +5,45 @@ const path = require('node:path');
 const { NODE_REEXEC_MARKER } = require('./node-version');
 const {
   claimExecution,
+  readExecutionClaim,
   safeScreenshotName,
   validateArtifactIdentifier,
 } = require('./artifact-integrity');
+const {
+  createInterruptedResult,
+  createExecutionJournal,
+  createJournalSnapshot,
+  openExecutionJournal,
+} = require('./execution-journal');
+const {
+  assertNoTerminalArtifacts,
+  publishTerminalArtifacts,
+  recoverPendingTerminalArtifacts,
+} = require('./terminal-artifacts');
+const {
+  DEFAULT_EXECUTION_CONTROL,
+  authorizeExecutionControl,
+  normalizeExecutionControl,
+  publicExecutionControl,
+} = require('./execution-control');
 
 const SUPPORTED_MODES = new Set(['read-only', 'authenticated-read', 'stateful']);
-const SUPPORTED_ACTIONS = new Set(['open', 'tap', 'arrangePageData', 'commit', 'fill', 'expectText', 'expectVisible', 'expectDiagnostic', 'screenshot']);
+const SUPPORTED_ACTIONS = new Set([
+  'open',
+  'tap',
+  'tapByRuntimeData',
+  'tapBySelectorPath',
+  'arrangePageData',
+  'commit',
+  'commitBySelectorPath',
+  'fill',
+  'fillBySelectorPath',
+  'expectText',
+  'expectVisible',
+  'expectDiagnostic',
+  'screenshot',
+]);
+const SUPPORTED_RUNTIME_DATA_MATCHES = new Set(['exact', 'suffix']);
 const SUPPORTED_DIAGNOSTIC_KINDS = new Set(['toast', 'modal', 'console', 'exception']);
 const SUPPORTED_INPUT_SOURCES = new Set(['natural-language', 'provided-cases', 'provided-spec']);
 const SUPPORTED_LAYER_STATUSES = new Set(['planned', 'verified', 'not-verified', 'not-applicable']);
@@ -42,6 +75,16 @@ function actualContractDigest(casePath) {
 
 function isStableSelector(target) {
   return typeof target === 'string' && /^[.#[]/.test(target);
+}
+
+function validateSelectorPath(selectorPath, field) {
+  if (!Array.isArray(selectorPath) || selectorPath.length < 1 || selectorPath.length > 4) {
+    throw new Error(`${field} 必须包含 1 到 4 个选择器`);
+  }
+  selectorPath.forEach((selector, index) => {
+    const value = assertString(selector, `${field}[${index}]`);
+    if (value.length > 200) throw new Error(`${field}[${index}] 不得超过 200 个字符`);
+  });
 }
 
 function validatePageArrangementData(data, field) {
@@ -128,6 +171,10 @@ function validateSpec(spec) {
     if (typeof spec.identity !== 'object') throw new Error('identity 必须是对象');
     assertString(spec.identity.source, 'identity.source');
   }
+  spec.executionControl = normalizeExecutionControl(spec.executionControl, {
+    identity: spec.identity,
+    testData: spec.testData,
+  });
   for (const [index, item] of (spec.sourceEvidence || []).entries()) {
     assertString(item && item.path, `sourceEvidence[${index}].path`);
     assertString(item.reason, `sourceEvidence[${index}].reason`);
@@ -168,6 +215,22 @@ function validateSpec(spec) {
     }
     if (step.action === 'open') assertString(step.path, `steps[${index}].path`);
     if (step.action === 'tap') assertString(step.target, `steps[${index}].target`);
+    if (step.action === 'tapBySelectorPath') {
+      validateSelectorPath(step.selectorPath, `steps[${index}].selectorPath`);
+    }
+    if (step.action === 'tapByRuntimeData') {
+      if (commitCount > 0) {
+        throw new Error(`steps[${index}].tapByRuntimeData 必须发生在首次 commit 之前`);
+      }
+      assertString(step.dataKey, `steps[${index}].dataKey`);
+      if (!spec.testData || !spec.testData[step.dataKey]) {
+        throw new Error(`steps[${index}].dataKey 未在 testData 声明`);
+      }
+      validateSelectorPath(step.selectorPath, `steps[${index}].selectorPath`);
+      if (!SUPPORTED_RUNTIME_DATA_MATCHES.has(step.match)) {
+        throw new Error(`steps[${index}].match 只支持 exact 或 suffix`);
+      }
+    }
     if (step.action === 'arrangePageData') {
       if (spec.mode !== 'stateful') {
         throw new Error('只有有状态测试可以声明 arrangePageData');
@@ -184,13 +247,17 @@ function validateSpec(spec) {
       }
       arrangementIds.add(step.arrangementId);
     }
-    if (step.action === 'commit') {
+    if (step.action === 'commit' || step.action === 'commitBySelectorPath') {
       formInteractionStarted = true;
       commitCount += 1;
       assertString(step.commitId, `steps[${index}].commitId`);
-      assertString(step.target, `steps[${index}].target`);
-      if (!isStableSelector(step.target)) {
-        throw new Error(`steps[${index}].commit 必须使用稳定选择器`);
+      if (step.action === 'commit') {
+        assertString(step.target, `steps[${index}].target`);
+        if (!isStableSelector(step.target)) {
+          throw new Error(`steps[${index}].commit 必须使用稳定选择器`);
+        }
+      } else {
+        validateSelectorPath(step.selectorPath, `steps[${index}].selectorPath`);
       }
       if (commitIds.has(step.commitId)) {
         throw new Error(`steps[${index}].commitId 重复：${step.commitId}`);
@@ -211,9 +278,13 @@ function validateSpec(spec) {
       }
       screenshotNames.add(screenshotName);
     }
-    if (step.action === 'fill') {
+    if (step.action === 'fill' || step.action === 'fillBySelectorPath') {
       formInteractionStarted = true;
-      assertString(step.target, `steps[${index}].target`);
+      if (step.action === 'fill') {
+        assertString(step.target, `steps[${index}].target`);
+      } else {
+        validateSelectorPath(step.selectorPath, `steps[${index}].selectorPath`);
+      }
       assertString(step.dataKey, `steps[${index}].dataKey`);
       if (!spec.testData || !spec.testData[step.dataKey]) {
         throw new Error(`steps[${index}].dataKey 未在 testData 声明`);
@@ -254,14 +325,26 @@ function jsString(value) {
 function renderStep(step) {
   if (step.action === 'open') return `    await t.open(${jsString(step.path)});`;
   if (step.action === 'tap') return `    await t.tap(${jsString(step.target)});`;
+  if (step.action === 'tapByRuntimeData') {
+    return `    await t.tapByRuntimeData(${jsString(step.dataKey)}, ${JSON.stringify(step.selectorPath)}, ${jsString(step.match)});`;
+  }
+  if (step.action === 'tapBySelectorPath') {
+    return `    await t.tapBySelectorPath(${JSON.stringify(step.selectorPath)});`;
+  }
   if (step.action === 'arrangePageData') {
     return `    await t.arrangePageData(${jsString(step.arrangementId)}, ${JSON.stringify(step.data)});`;
   }
   if (step.action === 'commit') {
     return `    await t.commit(${jsString(step.commitId)}, ${jsString(step.target)});`;
   }
+  if (step.action === 'commitBySelectorPath') {
+    return `    await t.commitBySelectorPath(${jsString(step.commitId)}, ${JSON.stringify(step.selectorPath)});`;
+  }
   if (step.action === 'fill') {
     return `    await t.fill(${jsString(step.target)}, t.data(${jsString(step.dataKey)}));`;
+  }
+  if (step.action === 'fillBySelectorPath') {
+    return `    await t.fillBySelectorPath(${jsString(step.dataKey)}, ${JSON.stringify(step.selectorPath)});`;
   }
   if (step.action === 'expectText') return `    await t.expectText(${jsString(step.text)});`;
   if (step.action === 'expectVisible') return `    await t.expectVisible(${jsString(step.target)});`;
@@ -281,6 +364,25 @@ function serializableTestData(testData = {}) {
   );
 }
 
+function isCommitStep(step) {
+  return step.action === 'commit' || step.action === 'commitBySelectorPath';
+}
+
+function selectorPathTarget(selectorPath) {
+  return selectorPath.join(' → ');
+}
+
+function serializableCommit(step) {
+  if (step.action === 'commitBySelectorPath') {
+    return {
+      commitId: step.commitId,
+      target: selectorPathTarget(step.selectorPath),
+      selectorPath: [...step.selectorPath],
+    };
+  }
+  return { commitId: step.commitId, target: step.target };
+}
+
 function renderCase(spec) {
   const metadata = {
     schemaVersion: 1,
@@ -291,6 +393,7 @@ function renderCase(spec) {
     mode: spec.mode,
     projectPath: spec.projectPath,
     identity: spec.identity || { source: 'not-specified', required: false },
+    executionControl: spec.executionControl,
     preconditions: spec.preconditions || [],
     sourceEvidence: spec.sourceEvidence || [],
     verificationLayers: spec.verificationLayers || [],
@@ -310,8 +413,8 @@ function renderCase(spec) {
         evidenceImpact: step.evidenceImpact,
       })),
     commits: spec.steps
-      .filter((step) => step.action === 'commit')
-      .map((step) => ({ commitId: step.commitId, target: step.target })),
+      .filter(isCommitStep)
+      .map(serializableCommit),
     cleanupPolicy: spec.cleanupPolicy || 'not-specified',
     testData: serializableTestData(spec.testData),
   };
@@ -342,6 +445,7 @@ function createPlan(spec, runId, contractDigest) {
     mode: spec.mode,
     projectPath: spec.projectPath,
     identity: spec.identity || { source: 'not-specified', required: false },
+    executionControl: spec.executionControl,
     preconditions: spec.preconditions || [],
     sourceEvidence: spec.sourceEvidence || [],
     verificationLayers: spec.verificationLayers || [],
@@ -363,8 +467,8 @@ function createPlan(spec, runId, contractDigest) {
         evidenceImpact: step.evidenceImpact,
       })),
     commits: spec.steps
-      .filter((step) => step.action === 'commit')
-      .map((step) => ({ commitId: step.commitId, target: step.target })),
+      .filter(isCommitStep)
+      .map(serializableCommit),
     cleanupPolicy: spec.cleanupPolicy || 'not-specified',
     testData: serializableTestData(spec.testData),
     steps: spec.steps.map((step, index) => ({
@@ -373,13 +477,28 @@ function createPlan(spec, runId, contractDigest) {
       target: step.path || step.target || step.text || step.name || step.arrangementId
         || (step.action === 'expectDiagnostic' ? `${step.kind}:${step.messageIncludes}` : undefined),
       dataKey: step.dataKey,
+      selectorPath: step.selectorPath,
+      match: step.match,
       commitId: step.commitId,
       arrangementId: step.arrangementId,
     })),
     stateChangeApprovalRequired: spec.mode === 'stateful',
+    unattendedApprovalRequired: spec.executionControl.supervision === 'unattended',
     retry: 'never',
     attempts: 1,
   };
+}
+
+function renderPlanExecutionControl(plan) {
+  const control = plan.executionControl;
+  return [
+    `- 监督模式：\`${control.supervision}\``,
+    `- 身份策略：\`${control.identityPolicy}\``,
+    `- 数据资格：\`${control.dataPolicy}\``,
+    `- 并发隔离：\`${control.concurrencyPolicy}\``,
+    `- 外部租约环境变量：${control.leaseEnv ? `\`${control.leaseEnv}\`` : '不适用'}`,
+    `- 无人值守批准：${plan.unattendedApprovalRequired ? '执行前必须以本方案摘要显式绑定' : '不需要'}`,
+  ].join('\n');
 }
 
 function renderPlan(plan) {
@@ -391,7 +510,13 @@ function renderPlan(plan) {
     ? data.map(([key, value]) => `- ${value.description}：运行时环境变量 \`${value.env}\`（${value.sensitive ? '敏感' : '普通'}）`).join('\n')
     : '- 无';
   const steps = plan.steps
-    .map((step) => `${step.index}. ${step.action}${step.commitId ? ` [${step.commitId}]` : ''}：${step.target}${step.dataKey ? `（数据：${step.dataKey}）` : ''}`)
+    .map((step) => {
+      const target = step.selectorPath
+        ? `选择器路径 ${step.selectorPath.map((selector) => `\`${selector}\``).join(' → ')}`
+        : step.target;
+      const runtimeMatch = step.match ? `；匹配：\`${step.match}\`` : '';
+      return `${step.index}. ${step.action}${step.commitId ? ` [${step.commitId}]` : ''}：${target}${step.dataKey ? `（数据：${step.dataKey}${runtimeMatch}）` : ''}`;
+    })
     .join('\n');
   const preconditions = plan.preconditions.length > 0
     ? plan.preconditions.map((item) => `- ${item}`).join('\n')
@@ -412,6 +537,7 @@ function renderPlan(plan) {
   const arrangements = plan.arrangements.length > 0
     ? plan.arrangements.map((item) => `- \`${item.arrangementId}\`：页面状态 \`${JSON.stringify(item.data)}\`；原因：${item.reason}；证据边界：${item.evidenceImpact}`).join('\n')
     : '- 无';
+  const executionControl = renderPlanExecutionControl(plan);
 
   return `# 测试方案：${plan.title}
 
@@ -428,6 +554,10 @@ function renderPlan(plan) {
 - 执行契约摘要：\`${plan.contractDigest}\`
 - 清理政策：\`${plan.cleanupPolicy}\`
 - 执行就绪：${plan.executionReady ? '是' : '否（补齐下列信息前不得执行）'}
+
+## 执行控制
+
+${executionControl}
 
 ## 前置条件
 
@@ -609,6 +739,20 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
+function renderResultExecutionControl(result) {
+  const control = result.executionControl || publicExecutionControl(
+    DEFAULT_EXECUTION_CONTROL,
+  );
+  return [
+    `- 监督模式：\`${control.supervision}\``,
+    `- 身份策略：\`${control.identityPolicy}\``,
+    `- 数据资格：\`${control.dataPolicy}\``,
+    `- 并发隔离：\`${control.concurrencyPolicy}\``,
+    `- 批准摘要绑定：${control.approvalBound ? '是' : '不适用'}`,
+    `- 启动时外部租约证据：${control.leaseEvidencePresent ? '存在（未记录租约值）' : '不适用'}`,
+  ].join('\n');
+}
+
 function renderReportMarkdown(result) {
   const failure = result.failure
     ? `\n## 失败\n\n- 错误码：\`${result.failure.code}\`\n- 分类：\`${result.failure.category}\`\n- 信息：${result.failure.message}\n`
@@ -626,7 +770,12 @@ function renderReportMarkdown(result) {
     ? result.verificationLayers.map(renderVerificationLayer).join('\n')
     : '- 仅验证运行时/UI';
   const evidence = result.evidence.length > 0
-    ? result.evidence.map((item) => `- ${item.kind}/${item.action || item.name}：${item.target || item.path || ''}`).join('\n')
+    ? result.evidence.map((item) => {
+      const target = item.selectorPath
+        ? `${item.selectorPath.join(' → ')}；数据：${item.dataKey}；匹配：${item.match}`
+        : item.target || item.path || '';
+      return `- ${item.kind}/${item.action || item.name}：${target}`;
+    }).join('\n')
     : '- 无';
   const supplementalChecks = renderSupplementalChecks(result.supplementalChecks);
   const approvedDigest = result.contract.approvedDigest || 'not-applicable';
@@ -652,6 +801,10 @@ function renderReportMarkdown(result) {
   const assertionFailureLimit = result.assertionFailuresTruncated
     ? `\n- 仅保留前 ${MAX_ASSERTION_FAILURES} 项；本轮共 ${result.assertionFailureTotal} 项失败断言。`
     : '';
+  const recovery = result.recovery
+    ? `\n## 中断终结\n\n- 终结方式：\`${result.recovery.kind}\`\n- 中断阶段：\`${result.recovery.phase}\`\n- journal 最后事件：\`${result.recovery.lastEventType}\`\n- 原执行未恢复或重放：是\n`
+    : '';
+  const executionControl = renderResultExecutionControl(result);
 
   return `# 测试报告：${result.title}
 
@@ -668,6 +821,10 @@ function renderReportMarkdown(result) {
 - 自动重试：禁止
 - 清理政策：\`${result.cleanupPolicy}\`
 
+## 执行控制
+
+${executionControl}
+
 ## 执行环境
 
 - Skill 运行时：\`${result.runtime.skillVersion}\`
@@ -682,9 +839,11 @@ function renderReportMarkdown(result) {
 - 准备摘要：\`${result.contract.preparedDigest}\`
 - 实际摘要：\`${result.contract.actualDigest}\`
 - 批准摘要：\`${approvedDigest}\`
-- 状态变更批准绑定：${result.contract.approvalBound ? '是' : '不适用'}
+- 状态变更或无人值守批准绑定：${result.contract.approvalBound ? '是' : '不适用'}
 - 单次执行声明：\`${result.executionClaim.path}\`
 - 执行声明时间：\`${result.executionClaim.claimedAt}\`
+- 执行 journal：\`${result.executionJournal.path}\`
+- 结果边界 journal 摘要：\`${result.executionJournal.resultBoundaryDigest}\`
 
 ## 分层验证结论
 
@@ -735,7 +894,7 @@ ${commits}
 ## 截图
 
 ${screenshots}
-${failure}
+${failure}${recovery}
 `;
 }
 
@@ -866,32 +1025,55 @@ function createRuntimeInfo(adapter) {
   };
 }
 
-function writeReports(reportDir, result) {
-  fs.mkdirSync(reportDir, { recursive: true });
+function renderReportArtifacts(result) {
   const markdown = renderReportMarkdown(result);
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(result.title)}</title></head><body><pre>${escapeHtml(markdown)}</pre></body></html>\n`;
-  const outputs = [
-    ['report.md', markdown],
-    ['report.html', html],
-    ['result.json', `${JSON.stringify(result, null, 2)}\n`],
-  ];
-  for (const [name, content] of outputs) {
-    try {
-      fs.writeFileSync(path.join(reportDir, name), content, {
-        encoding: 'utf8',
-        mode: 0o600,
-        flag: 'wx',
-      });
-    } catch (cause) {
-      if (cause && cause.code === 'EEXIST') {
-        const error = new Error(`报告产物已经存在，拒绝覆盖：${name}`);
-        error.code = 'RUN_ARTIFACT_ALREADY_EXISTS';
-        error.category = 'artifact-integrity';
-        throw error;
-      }
-      throw cause;
-    }
+  return { markdown, html };
+}
+
+function finalizeInterruptedSession({ reportDir }) {
+  const absoluteReportDir = path.resolve(reportDir);
+  if (fs.existsSync(path.join(absoluteReportDir, 'result.json'))) {
+    const error = new Error('当前报告目录已经有终结结果，不允许再次终结');
+    error.code = 'RUN_ALREADY_TERMINATED';
+    error.category = 'artifact-integrity';
+    throw error;
   }
+  const executionClaim = readExecutionClaim(absoluteReportDir);
+  let journal;
+  try {
+    journal = openExecutionJournal({ reportDir: absoluteReportDir, executionClaim });
+  } catch (error) {
+    if (
+      error.code !== 'EXECUTION_JOURNAL_REQUIRED'
+      || executionClaim.schemaVersion !== 2
+      || !executionClaim.recoverySnapshot
+    ) throw error;
+    journal = createExecutionJournal({
+      reportDir: absoluteReportDir,
+      executionClaim,
+      snapshot: executionClaim.recoverySnapshot,
+    });
+  }
+  const pending = recoverPendingTerminalArtifacts({ reportDir: absoluteReportDir, journal });
+  if (pending) return pending;
+  if (journal.events.some((event) => event.type === 'terminal-published')) {
+    const error = new Error('journal 声明终结产物已发布，但 result.json 不存在');
+    error.code = 'TERMINAL_ARTIFACT_INTEGRITY_INVALID';
+    error.category = 'artifact-integrity';
+    throw error;
+  }
+  assertNoTerminalArtifacts(absoluteReportDir);
+  const result = createInterruptedResult({ executionClaim, journal });
+  result.executionJournal.resultBoundaryDigest = journal.digest;
+  const { markdown, html } = renderReportArtifacts(result);
+  return publishTerminalArtifacts({
+    reportDir: absoluteReportDir,
+    result,
+    markdown,
+    html,
+    journal,
+  });
 }
 
 function loadCase(casePath) {
@@ -900,6 +1082,10 @@ function loadCase(casePath) {
   const testCase = require(absolute);
   if (!testCase || typeof testCase.run !== 'function') throw new Error('测试脚本必须导出 run(t)');
   if (!SUPPORTED_MODES.has(testCase.mode)) throw new Error(`测试脚本 mode 无效：${testCase.mode}`);
+  testCase.executionControl = normalizeExecutionControl(testCase.executionControl, {
+    identity: testCase.identity,
+    testData: testCase.testData,
+  });
   return testCase;
 }
 
@@ -909,8 +1095,10 @@ async function runSession({
   adapter,
   runtimeData = {},
   approveStateChange = false,
+  approveUnattended = false,
   contractDigest,
   approvedPlanDigest,
+  environment = process.env,
 }) {
   if (!adapter || typeof adapter.start !== 'function' || typeof adapter.stop !== 'function') {
     throw new Error('adapter 必须实现 start() 和 stop()');
@@ -939,13 +1127,42 @@ async function runSession({
       throw error;
     }
   }
+  const executionControl = authorizeExecutionControl(testCase, {
+    approveUnattended,
+    approvedPlanDigest,
+    contractDigest,
+    environment,
+  });
+  const approvalBound = testCase.mode === 'stateful'
+    || executionControl.summary.approvalBound;
+  const executionControlSummary = publicExecutionControl(executionControl.config, {
+    approvalBound,
+    leaseEvidencePresent: executionControl.summary.leaseEvidencePresent,
+  });
 
   const runtime = createRuntimeInfo(adapter);
+  const startedAt = new Date().toISOString();
+  const recoverySnapshot = createJournalSnapshot({
+    testCase,
+    evidenceLevels: resolveEvidenceLevels(testCase),
+    contractDigest: verifiedContractDigest,
+    approvedPlanDigest,
+    approvalBound,
+    executionControl: executionControlSummary,
+    runtime,
+    startedAt,
+  });
   const executionClaim = claimExecution({
     reportDir,
     contractDigest: verifiedContractDigest,
     caseId: testCase.id,
     skillVersion: runtime.skillVersion,
+    recoverySnapshot,
+  });
+  const journal = createExecutionJournal({
+    reportDir,
+    executionClaim,
+    snapshot: recoverySnapshot,
   });
 
   const resolvedRuntimeData = { ...runtimeData };
@@ -954,12 +1171,16 @@ async function runSession({
       !Object.prototype.hasOwnProperty.call(resolvedRuntimeData, key) &&
       descriptor &&
       typeof descriptor.env === 'string' &&
-      process.env[descriptor.env] !== undefined
+      environment[descriptor.env] !== undefined
     ) {
-      resolvedRuntimeData[key] = process.env[descriptor.env];
+      resolvedRuntimeData[key] = environment[descriptor.env];
     }
   }
-  const secrets = Object.values(resolvedRuntimeData).filter((value) => typeof value === 'string');
+  const leaseSecret = executionControl.config.leaseEnv
+    ? environment[executionControl.config.leaseEnv]
+    : null;
+  const secrets = [...Object.values(resolvedRuntimeData), leaseSecret]
+    .filter((value) => typeof value === 'string' && value.length > 0);
   const evidence = [];
   const screenshots = [];
   const assertionFailures = [];
@@ -967,6 +1188,7 @@ async function runSession({
   const commits = (testCase.commits || []).map((item) => ({
     commitId: item.commitId,
     target: item.target,
+    ...(Array.isArray(item.selectorPath) ? { selectorPath: [...item.selectorPath] } : {}),
     status: 'not-attempted',
     uiAttempts: 0,
     startedAt: null,
@@ -985,11 +1207,14 @@ async function runSession({
     capture: { console: false, exception: false, toastModal: false, notes: [] },
     events: [],
   };
-  const startedAt = new Date().toISOString();
-
+  let actionIndex = 0;
   const invoke = async (name, args, record) => {
     if (typeof adapter[name] !== 'function') throw new Error(`adapter 未实现 ${name}()`);
+    actionIndex += 1;
+    const checkpoint = { actionIndex, action: name };
+    journal.record('action-starting', checkpoint);
     const value = await adapter[name](...args);
+    journal.record('action-completed', checkpoint);
     if (record) evidence.push(record(value));
     return value;
   };
@@ -1025,6 +1250,60 @@ async function runSession({
       return null;
     }
   };
+  const executeCommit = async ({
+    commitId,
+    target,
+    selectorPath,
+    adapterMethod,
+  }) => {
+    actionIndex += 1;
+    const commit = commitsById.get(commitId);
+    const targetMatches = selectorPath
+      ? (
+        Array.isArray(commit && commit.selectorPath)
+        && JSON.stringify(commit.selectorPath) === JSON.stringify(selectorPath)
+      )
+      : commit && commit.target === target && !commit.selectorPath;
+    if (!commit || !targetMatches) {
+      const error = new Error(`提交动作不在已批准契约中：${commitId}`);
+      error.code = 'COMMIT_CONTRACT_MISMATCH';
+      throw error;
+    }
+    if (commit.status !== 'not-attempted') {
+      const error = new Error(`提交动作不得重复执行：${commitId}`);
+      error.code = 'COMMIT_ALREADY_ATTEMPTED';
+      throw error;
+    }
+    if (typeof adapter[adapterMethod] !== 'function') {
+      const error = new Error(`adapter 未实现 ${adapterMethod}()`);
+      error.commitDispatched = false;
+      throw error;
+    }
+
+    journal.record('commit-dispatching', { commitId });
+    commit.status = 'attempting';
+    commit.startedAt = new Date().toISOString();
+    try {
+      const adapterTarget = selectorPath || target;
+      await adapter[adapterMethod](adapterTarget, { commitId });
+      journal.record('commit-returned', { commitId });
+      commit.status = 'attempted';
+      commit.uiAttempts = 1;
+      commit.finishedAt = new Date().toISOString();
+    } catch (error) {
+      if (error.commitDispatched === false) {
+        journal.record('commit-not-dispatched', { commitId });
+        commit.status = 'not-attempted';
+        commit.uiAttempts = 0;
+      } else {
+        journal.record('commit-outcome-unknown', { commitId });
+        commit.status = 'unknown';
+        commit.uiAttempts = 1;
+      }
+      commit.finishedAt = new Date().toISOString();
+      throw error;
+    }
+  };
   const context = {
     data(key) {
       if (!Object.prototype.hasOwnProperty.call(resolvedRuntimeData, key)) {
@@ -1034,6 +1313,26 @@ async function runSession({
     },
     open: (route) => invoke('open', [route], () => ({ kind: 'ui', action: 'open', target: route })),
     tap: (target) => invoke('tap', [target], () => ({ kind: 'ui', action: 'tap', target })),
+    tapByRuntimeData: (dataKey, selectorPath, match) => invoke(
+      'tapByRuntimeData',
+      [selectorPath, context.data(dataKey), { dataKey, match }],
+      () => ({
+        kind: 'ui',
+        action: 'tapByRuntimeData',
+        selectorPath: [...selectorPath],
+        dataKey,
+        match,
+      }),
+    ),
+    tapBySelectorPath: (selectorPath) => invoke(
+      'tapBySelectorPath',
+      [selectorPath],
+      () => ({
+        kind: 'ui',
+        action: 'tapBySelectorPath',
+        selectorPath: [...selectorPath],
+      }),
+    ),
     async arrangePageData(arrangementId, data) {
       const arrangement = arrangementsById.get(arrangementId);
       if (!arrangement || JSON.stringify(arrangement.data) !== JSON.stringify(data)) {
@@ -1058,44 +1357,28 @@ async function runSession({
         evidenceImpact: arrangement.evidenceImpact,
       });
     },
-    async commit(commitId, target) {
-      const commit = commitsById.get(commitId);
-      if (!commit || commit.target !== target) {
-        const error = new Error(`提交动作不在已批准契约中：${commitId}`);
-        error.code = 'COMMIT_CONTRACT_MISMATCH';
-        throw error;
-      }
-      if (commit.status !== 'not-attempted') {
-        const error = new Error(`提交动作不得重复执行：${commitId}`);
-        error.code = 'COMMIT_ALREADY_ATTEMPTED';
-        throw error;
-      }
-      if (typeof adapter.commit !== 'function') {
-        const error = new Error('adapter 未实现 commit()');
-        error.commitDispatched = false;
-        throw error;
-      }
-
-      commit.status = 'attempting';
-      commit.startedAt = new Date().toISOString();
-      try {
-        await adapter.commit(target, { commitId });
-        commit.status = 'attempted';
-        commit.uiAttempts = 1;
-        commit.finishedAt = new Date().toISOString();
-      } catch (error) {
-        if (error.commitDispatched === false) {
-          commit.status = 'not-attempted';
-          commit.uiAttempts = 0;
-        } else {
-          commit.status = 'unknown';
-          commit.uiAttempts = 1;
-        }
-        commit.finishedAt = new Date().toISOString();
-        throw error;
-      }
-    },
+    commit: (commitId, target) => executeCommit({
+      commitId,
+      target,
+      adapterMethod: 'commit',
+    }),
+    commitBySelectorPath: (commitId, selectorPath) => executeCommit({
+      commitId,
+      selectorPath,
+      adapterMethod: 'commitBySelectorPath',
+    }),
     fill: (target, value) => invoke('fill', [target, value], () => ({ kind: 'ui', action: 'fill', target, value: '[REDACTED]' })),
+    fillBySelectorPath: (dataKey, selectorPath) => invoke(
+      'fillBySelectorPath',
+      [selectorPath, context.data(dataKey), { dataKey }],
+      () => ({
+        kind: 'ui',
+        action: 'fillBySelectorPath',
+        selectorPath: [...selectorPath],
+        dataKey,
+        value: '[REDACTED]',
+      }),
+    ),
     expectText: (text) => invokeAssertion('expectText', [text], {
       action: 'expectText',
       target: text,
@@ -1134,21 +1417,28 @@ async function runSession({
   };
 
   try {
+    journal.record('adapter-starting');
     await adapter.start();
     started = true;
+    journal.record('adapter-started');
     await testCase.run(context);
     caseCompleted = true;
+    journal.record('case-completed');
   } catch (error) {
     failure = {
       code: error.code || (started ? 'AUTOMATION_FAILED' : 'ADAPTER_START_FAILED'),
       category: error.category || (started ? 'automation' : 'infrastructure'),
       message: redactText(error.message, secrets),
     };
+    journal.record('execution-failed', { code: failure.code, category: failure.category });
   } finally {
     if (started) {
       try {
+        journal.record('adapter-stopping');
         await adapter.stop();
+        journal.record('adapter-stopped');
       } catch (error) {
+        journal.record('adapter-stop-failed', { code: error.code || 'ADAPTER_STOP_FAILED' });
         if (!failure) {
           failure = {
             code: error.code || 'ADAPTER_STOP_FAILED',
@@ -1227,6 +1517,7 @@ async function runSession({
     inputSource: testCase.inputSource || 'provided-spec',
     mode: testCase.mode,
     identity: testCase.identity || { source: 'not-specified', required: false },
+    executionControl: executionControlSummary,
     status,
     executionStatus,
     businessOutcome,
@@ -1239,10 +1530,14 @@ async function runSession({
     contract: {
       preparedDigest: contractDigest,
       actualDigest: verifiedContractDigest,
-      approvedDigest: testCase.mode === 'stateful' ? approvedPlanDigest : null,
-      approvalBound: testCase.mode === 'stateful',
+      approvedDigest: approvalBound ? approvedPlanDigest : null,
+      approvalBound,
     },
     executionClaim,
+    executionJournal: {
+      path: journal.relativePath,
+      resultBoundaryDigest: journal.digest,
+    },
     runtime,
     stateChanges: testCase.stateChanges || [],
     submissionPolicy: testCase.submissionPolicy || null,
@@ -1261,12 +1556,14 @@ async function runSession({
     diagnosticAssertions,
     diagnostics,
     failure,
+    recovery: null,
   };
-  writeReports(reportDir, result);
-  return result;
+  const { markdown, html } = renderReportArtifacts(result);
+  return publishTerminalArtifacts({ reportDir, result, markdown, html, journal });
 }
 
 module.exports = {
+  finalizeInterruptedSession,
   prepareSession,
   runSession,
   verifyContractDigest,

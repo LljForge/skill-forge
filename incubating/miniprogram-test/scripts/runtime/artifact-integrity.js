@@ -43,7 +43,7 @@ function assertScreenshotTargetAvailable(target) {
   }
 }
 
-function claimExecution({ reportDir, contractDigest, caseId, skillVersion }) {
+function claimExecution({ reportDir, contractDigest, caseId, skillVersion, recoverySnapshot }) {
   fs.mkdirSync(reportDir, { recursive: true, mode: 0o700 });
   const existingArtifacts = ['result.json', 'report.md', 'report.html', 'screenshots']
     .filter((name) => fs.existsSync(path.join(reportDir, name)));
@@ -56,11 +56,12 @@ function claimExecution({ reportDir, contractDigest, caseId, skillVersion }) {
 
   const claimPath = path.join(reportDir, 'execution-claim.json');
   const claim = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     caseId,
     contractDigest,
     skillVersion,
     claimedAt: new Date().toISOString(),
+    recoverySnapshot,
   };
   try {
     fs.writeFileSync(claimPath, `${JSON.stringify(claim, null, 2)}\n`, {
@@ -80,9 +81,38 @@ function claimExecution({ reportDir, contractDigest, caseId, skillVersion }) {
   };
 }
 
+function readExecutionClaim(reportDir) {
+  const claimPath = path.join(reportDir, 'execution-claim.json');
+  let claim;
+  try {
+    claim = JSON.parse(fs.readFileSync(claimPath, 'utf8'));
+  } catch {
+    throw createArtifactError('EXECUTION_CLAIM_INVALID', 'execution-claim.json 缺失或不是有效 JSON');
+  }
+  const expectedKeys = claim && claim.schemaVersion === 2
+    ? ['caseId', 'claimedAt', 'contractDigest', 'recoverySnapshot', 'schemaVersion', 'skillVersion']
+    : ['caseId', 'claimedAt', 'contractDigest', 'schemaVersion', 'skillVersion'];
+  if (
+    !claim
+    || typeof claim !== 'object'
+    || Array.isArray(claim)
+    || JSON.stringify(Object.keys(claim).sort()) !== JSON.stringify(expectedKeys)
+    || ![1, 2].includes(claim.schemaVersion)
+    || typeof claim.caseId !== 'string'
+    || typeof claim.contractDigest !== 'string'
+    || typeof claim.skillVersion !== 'string'
+    || typeof claim.claimedAt !== 'string'
+    || (claim.schemaVersion === 2 && (!claim.recoverySnapshot || typeof claim.recoverySnapshot !== 'object'))
+  ) {
+    throw createArtifactError('EXECUTION_CLAIM_INVALID', 'execution-claim.json 结构无效');
+  }
+  return { ...claim, path: 'execution-claim.json' };
+}
+
 module.exports = {
   assertScreenshotTargetAvailable,
   claimExecution,
+  readExecutionClaim,
   safeScreenshotName,
   validateArtifactIdentifier,
 };

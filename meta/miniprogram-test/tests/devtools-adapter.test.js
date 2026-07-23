@@ -156,6 +156,423 @@ test('开发者工具 Adapter 隐藏连接、元素操作、截图和关闭细�
   assert.ok(fs.existsSync(path.join(reportDir, screenshot)));
 });
 
+test('运行时数据选择支持嵌套组件的精确与唯一尾号匹配', async () => {
+  const taps = [];
+  const item = (text, name) => ({
+    text: async () => text,
+    tap: async () => taps.push(name),
+  });
+  const cardItems = [item('尾号 9182', 'card-9182'), item('尾号 4471', 'card-4471')];
+  const productItems = [item('稳健产品 A', 'product-a'), item('成长产品 B', 'product-b')];
+  const nested = (selector, children) => ({
+    $$: async (actual) => (actual === selector ? children : []),
+  });
+  const page = {
+    $$: async (selector) => {
+      if (selector === '.card-list') {
+        return [nested('.card-item', [nested('.card-number', [cardItems[0]]), nested('.card-number', [cardItems[1]])])];
+      }
+      if (selector === 'van-picker') {
+        return [nested('.van-picker__column', [nested('.van-picker-column__item', productItems)])];
+      }
+      return [];
+    },
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({ currentPage: async () => page, close: async () => {} }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async () => 9460,
+    timeoutMs: 1000,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 5,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await adapter.tapByRuntimeData(
+    ['.card-list', '.card-item', '.card-number'],
+    '9182',
+    { dataKey: 'bankCardSuffix', match: 'suffix' },
+  );
+  await adapter.tapByRuntimeData(
+    ['van-picker', '.van-picker__column', '.van-picker-column__item'],
+    '成长产品 B',
+    { dataKey: 'productName', match: 'exact' },
+  );
+  await adapter.stop();
+
+  assert.deepEqual(taps, ['card-9182', 'product-b']);
+});
+
+test('运行时数据选择零匹配时有界失败且错误不泄露真实值', async () => {
+  const secret = '敏感运行时产品名';
+  let reads = 0;
+  let taps = 0;
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({
+        currentPage: async () => {
+          reads += 1;
+          return { $$: async () => [] };
+        },
+        close: async () => {},
+      }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async () => 9461,
+    timeoutMs: 1000,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 3,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await assert.rejects(
+    adapter.tapByRuntimeData(['.product'], secret, { dataKey: 'productName', match: 'exact' }),
+    (error) => {
+      assert.equal(error.code, 'RUNTIME_DATA_ELEMENT_NOT_FOUND');
+      assert.equal(error.category, 'automation');
+      assert.doesNotMatch(error.message, new RegExp(secret));
+      return true;
+    },
+  );
+  await adapter.stop();
+
+  assert.ok(reads >= 1);
+  assert.equal(taps, 0);
+});
+
+test('automator 选择器查询和文本读取永不返回时 Adapter 自身有界失败', async () => {
+  const never = () => new Promise(() => {});
+  const sensitiveRuntimeValue = 'sensitive-runtime-value';
+
+  async function assertAdapterReadTimeout(page, port) {
+    const adapter = createDevtoolsAdapter({
+      automator: {
+        launch: async () => ({
+          currentPage: async () => page,
+          close: async () => {},
+        }),
+      },
+      projectPath: '/example/miniprogram',
+      cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+      reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+      portResolver: async () => port,
+      timeoutMs: 20,
+      routeSettleMs: 0,
+      assertionTimeoutMs: 5,
+      assertionPollMs: 1,
+    });
+    await adapter.start();
+    try {
+      await assert.rejects(
+        Promise.race([
+          adapter.tapByRuntimeData(
+            ['van-field'],
+            sensitiveRuntimeValue,
+            { dataKey: 'testDataKey', match: 'exact' },
+          ),
+          new Promise((resolve, reject) => {
+            setTimeout(() => {
+              const error = new Error('测试外部守卫先于 Adapter 超时');
+              error.code = 'TEST_EXTERNAL_TIMEOUT';
+              reject(error);
+            }, 100);
+          }),
+        ]),
+        (error) => {
+          assert.equal(error.code, 'AUTOMATION_READ_TIMEOUT');
+          assert.equal(error.category, 'automation');
+          assert.doesNotMatch(error.message, new RegExp(sensitiveRuntimeValue));
+          return true;
+        },
+      );
+    } finally {
+      await adapter.stop();
+    }
+  }
+
+  await assertAdapterReadTimeout({
+    $$: async () => never(),
+  }, 9468);
+  await assertAdapterReadTimeout({
+    $$: async () => [{
+      text: async () => never(),
+    }],
+  }, 9469);
+});
+
+test('运行时数据选择多匹配时点击前失败关闭且错误不泄露真实值', async () => {
+  const secret = '9182';
+  let taps = 0;
+  const duplicate = () => ({
+    text: async () => `尾号 ${secret}`,
+    tap: async () => { taps += 1; },
+  });
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({
+        currentPage: async () => ({
+          $$: async (selector) => (selector === '.card-number' ? [duplicate(), duplicate()] : []),
+        }),
+        close: async () => {},
+      }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async () => 9462,
+    timeoutMs: 1000,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 3,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await assert.rejects(
+    adapter.tapByRuntimeData(['.card-number'], secret, { dataKey: 'bankCardSuffix', match: 'suffix' }),
+    (error) => {
+      assert.equal(error.code, 'RUNTIME_DATA_ELEMENT_AMBIGUOUS');
+      assert.equal(error.category, 'automation');
+      assert.doesNotMatch(error.message, new RegExp(secret));
+      return true;
+    },
+  );
+  await adapter.stop();
+
+  assert.equal(taps, 0);
+});
+
+test('页面传入自定义组件的 slot 内容从声明页祖先查询而不穿过组件内部', async () => {
+  let taps = 0;
+  const cardContent = {
+    text: async () => '示例银行 储蓄卡 ****9868',
+    tap: async () => { taps += 1; },
+  };
+  const swipeCell = { $$: async () => [] };
+  const cardItem = {
+    $$: async (selector) => {
+      if (selector === 'van-swipe-cell') return [swipeCell];
+      if (selector === '.card-content') return [cardContent];
+      return [];
+    },
+  };
+  const cardList = { $$: async (selector) => (selector === '.card-item' ? [cardItem] : []) };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({
+        currentPage: async () => ({
+          $$: async (selector) => (selector === '.card-list' ? [cardList] : []),
+        }),
+        close: async () => {},
+      }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async () => 9463,
+    timeoutMs: 1000,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 3,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await assert.rejects(
+    adapter.tapByRuntimeData(
+      ['.card-list', '.card-item', 'van-swipe-cell', '.card-content'],
+      '9868',
+      { dataKey: 'bankCardSuffix', match: 'suffix' },
+    ),
+    (error) => error.code === 'RUNTIME_DATA_ELEMENT_NOT_FOUND',
+  );
+  await adapter.tapByRuntimeData(
+    ['.card-list', '.card-item', '.card-content'],
+    '9868',
+    { dataKey: 'bankCardSuffix', match: 'suffix' },
+  );
+  await adapter.stop();
+
+  assert.equal(taps, 1);
+});
+
+test('选择器路径动作穿透嵌套组件并操作唯一的原生目标', async () => {
+  const calls = [];
+  const nativeElement = (name) => ({
+    tap: async () => calls.push(['tap', name]),
+    input: async (value) => calls.push(['input', name, value]),
+  });
+  const nested = (entries) => ({
+    $$: async (selector) => entries[selector] || [],
+  });
+  const verificationInput = nativeElement('verification-input');
+  const sendButton = nativeElement('send-code-button');
+  const agreementLogo = nativeElement('agreement-logo');
+  const agreementConfirm = nativeElement('agreement-confirm');
+  const signButton = nativeElement('sign-button');
+  const agreementButtonComponent = nested({ button: [agreementConfirm] });
+  const form = nested({
+    '[placeholder="请输入6位验证码"]': [verificationInput],
+    '.van-field__button .van-button--small': [sendButton],
+  });
+  const agreementDialog = nested({ 'van-button': [agreementButtonComponent] });
+  const page = nested({
+    '.add-card-container': [form],
+    '.agreement-readlogo': [agreementLogo],
+    '.confirm-button': [signButton],
+    'van-dialog': [agreementDialog],
+  });
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({ currentPage: async () => page, close: async () => {} }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async () => 9464,
+    timeoutMs: 1000,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 5,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await adapter.commitBySelectorPath(
+    ['.add-card-container', '.van-field__button .van-button--small'],
+    { commitId: 'send-verification-code' },
+  );
+  await adapter.fillBySelectorPath(
+    ['.add-card-container', '[placeholder="请输入6位验证码"]'],
+    '111111',
+    { dataKey: 'verificationCode' },
+  );
+  await adapter.tapBySelectorPath(['.agreement-readlogo']);
+  await adapter.tapBySelectorPath(['van-dialog', 'van-button', 'button']);
+  await adapter.commitBySelectorPath(
+    ['.confirm-button'],
+    { commitId: 'confirm-sign' },
+  );
+  await adapter.stop();
+
+  assert.deepEqual(calls, [
+    ['tap', 'send-code-button'],
+    ['input', 'verification-input', '111111'],
+    ['tap', 'agreement-logo'],
+    ['tap', 'agreement-confirm'],
+    ['tap', 'sign-button'],
+  ]);
+});
+
+test('选择器路径零匹配或多匹配在动作前失败且嵌套提交保留发出边界', async () => {
+  let taps = 0;
+  const failingButton = {
+    tap: async () => {
+      taps += 1;
+      throw new Error('tap failed');
+    },
+  };
+  const presentContainer = {
+    $$: async () => [],
+  };
+  const page = {
+    $$: async (selector) => {
+      if (selector === '.duplicate') return [{ tap: async () => { taps += 1; } }, { tap: async () => { taps += 1; } }];
+      if (selector === '.failing') return [failingButton];
+      if (selector === '.present') return [presentContainer];
+      return [];
+    },
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({ currentPage: async () => page, close: async () => {} }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async () => 9465,
+    timeoutMs: 1000,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 3,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await assert.rejects(
+    adapter.tapBySelectorPath(['.duplicate']),
+    (error) => error.code === 'SELECTOR_PATH_ELEMENT_AMBIGUOUS',
+  );
+  await assert.rejects(
+    adapter.commitBySelectorPath(['.present', '.missing'], { commitId: 'not-dispatched' }),
+    (error) => {
+      assert.equal(error.code, 'SELECTOR_PATH_ELEMENT_NOT_FOUND');
+      assert.equal(error.commitDispatched, false);
+      assert.match(error.message, /第 2 层/);
+      return true;
+    },
+  );
+  await assert.rejects(
+    adapter.commitBySelectorPath(['.failing'], { commitId: 'outcome-unknown' }),
+    (error) => {
+      assert.equal(error.commitDispatched, true);
+      return true;
+    },
+  );
+  await adapter.stop();
+
+  assert.equal(taps, 1);
+});
+
+test('选择器路径使用编译后可查询节点，不把 slot 和 custom-class 源码属性当作运行时属性', async () => {
+  const calls = [];
+  const nativeSendButton = { tap: async () => calls.push('send') };
+  const nativeSignButton = { tap: async () => calls.push('sign') };
+  const container = {
+    $$: async (selector) => {
+      if (selector === '.van-field__button .van-button--small') return [nativeSendButton];
+      return [];
+    },
+  };
+  const page = {
+    $$: async (selector) => {
+      if (selector === '.add-card-container') return [container];
+      if (selector === '.confirm-button') return [nativeSignButton];
+      return [];
+    },
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({ currentPage: async () => page, close: async () => {} }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async () => 9466,
+    timeoutMs: 1000,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 3,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await adapter.commitBySelectorPath(
+    ['.add-card-container', '.van-field__button .van-button--small'],
+    { commitId: 'send-verification-code' },
+  );
+  await adapter.commitBySelectorPath(
+    ['.confirm-button'],
+    { commitId: 'confirm-sign' },
+  );
+  await adapter.stop();
+
+  assert.deepEqual(calls, ['send', 'sign']);
+});
+
 test('中文截图名称生成稳定且互不冲突的安全文件名', async () => {
   const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-'));
   const written = [];
@@ -267,6 +684,42 @@ test('文本和可见性断言失败具有明确错误码且不触发业务操�
   });
   await adapter.stop();
   assert.ok(pageReads >= 1);
+});
+
+test('可见性断言把裸自定义组件标签作为选择器且保留普通英文文本查询', async () => {
+  const queried = [];
+  const dialog = {};
+  const loginText = { text: async () => 'Login' };
+  const page = {
+    $: async () => null,
+    $$: async (selector) => {
+      queried.push(selector);
+      if (selector === 'van-dialog') return [dialog];
+      if (selector === 'view') return [loginText];
+      return [];
+    },
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({ currentPage: async () => page, close: async () => {} }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async () => 9467,
+    timeoutMs: 1000,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 3,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await adapter.expectVisible('van-dialog');
+  await adapter.expectText('Login');
+  await adapter.stop();
+
+  assert.ok(queried.includes('van-dialog'));
+  assert.ok(queried.includes('view'));
 });
 
 test('找不到目标元素时只做有界读取且不重试点击', async () => {

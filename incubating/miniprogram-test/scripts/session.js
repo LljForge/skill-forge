@@ -16,7 +16,12 @@ try {
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { prepareSession, runSession, verifyContractDigest } = require('./runtime/session');
+const {
+  finalizeInterruptedSession,
+  prepareSession,
+  runSession,
+  verifyContractDigest,
+} = require('./runtime/session');
 const { createDevtoolsAdapter } = require('./runtime/devtools-adapter');
 const { resolveDevtoolsCliPath } = require('./runtime/devtools-cli');
 const { createReconciliation } = require('./runtime/reconciliation');
@@ -64,8 +69,12 @@ function createMemoryAdapter(reportDir) {
     async open() {},
     async arrangePageData() {},
     async tap() {},
+    async tapByRuntimeData() {},
+    async tapBySelectorPath() {},
     async commit() {},
+    async commitBySelectorPath() {},
     async fill() {},
+    async fillBySelectorPath() {},
     async expectText() {},
     async expectVisible() {},
     async expectDiagnostic() {},
@@ -158,11 +167,20 @@ async function main() {
       reportDir,
       adapter,
       approveStateChange: values['approve-state-change'] === true,
+      approveUnattended: values['approve-unattended'] === true,
       contractDigest,
       approvedPlanDigest: values['approve-plan-digest'],
     });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     if (result.executionStatus !== 'passed') process.exitCode = 1;
+    return;
+  }
+
+  if (command === 'finalize-interrupted') {
+    const result = finalizeInterruptedSession({
+      reportDir: path.resolve(required(values, 'report-dir')),
+    });
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return;
   }
 
@@ -184,7 +202,7 @@ async function main() {
     return;
   }
 
-  throw new Error('用法：session.js deps-status|install-deps|prepare|run|reconcile|attach-evidence [参数]');
+  throw new Error('用法：session.js deps-status|install-deps|prepare|run|finalize-interrupted|reconcile|attach-evidence [参数]');
 }
 
 main().catch((error) => {
@@ -193,6 +211,12 @@ main().catch((error) => {
     'STATE_CHANGE_APPROVAL_REQUIRED',
     'STATEFUL_PLAN_DIGEST_REQUIRED',
     'STATEFUL_PLAN_DIGEST_MISMATCH',
+    'EXECUTION_CONTROL_INVALID',
+    'UNATTENDED_POLICY_INVALID',
+    'UNATTENDED_APPROVAL_REQUIRED',
+    'UNATTENDED_PLAN_DIGEST_REQUIRED',
+    'UNATTENDED_PLAN_DIGEST_MISMATCH',
+    'UNATTENDED_LEASE_REQUIRED',
     'CONTRACT_DIGEST_REQUIRED',
     'CONTRACT_DIGEST_MISMATCH',
     'UNSAFE_ARTIFACT_IDENTIFIER',
@@ -200,7 +224,16 @@ main().catch((error) => {
     'PREPARATION_ALREADY_EXISTS',
     'DUPLICATE_SCREENSHOT_NAME',
     'RUN_ALREADY_CLAIMED',
+    'RUN_ALREADY_TERMINATED',
     'RUN_ARTIFACT_ALREADY_EXISTS',
+    'EXECUTION_CLAIM_INVALID',
+    'EXECUTION_JOURNAL_REQUIRED',
+    'EXECUTION_JOURNAL_ALREADY_EXISTS',
+    'EXECUTION_JOURNAL_EVENT_INVALID',
+    'EXECUTION_JOURNAL_CLAIM_MISMATCH',
+    'EXECUTION_JOURNAL_INVALID',
+    'EXECUTION_JOURNAL_TRUNCATED',
+    'TERMINAL_ARTIFACT_INTEGRITY_INVALID',
     'SCREENSHOT_ALREADY_EXISTS',
     'RUNTIME_AUTHORIZATION_REQUIRED',
     'AUTOMATOR_DEPENDENCY_MISSING',

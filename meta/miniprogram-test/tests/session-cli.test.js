@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const skillRoot = require('./skill-root');
+const { claimExecution } = require(path.join(skillRoot, 'scripts/runtime/artifact-integrity'));
 
 const cli = path.join(skillRoot, 'scripts/session.js');
 
@@ -90,6 +91,85 @@ test('单一会话脚本完成准备与内存 Adapter 纵向演练', () => {
   assert.match(repeated.stderr, /RUN_ALREADY_CLAIMED/);
 });
 
+test('CLI 无人值守执行要求独立批准、摘要绑定和外部租约', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-testing-unattended-cli-'));
+  const output = path.join(root, 'test-e2e-miniprogram');
+  const specPath = path.join(root, 'spec.json');
+  fs.writeFileSync(specPath, JSON.stringify({
+    schemaVersion: 1,
+    id: 'TC-UNATTENDED-CLI-001',
+    title: 'CLI 无人值守门禁',
+    mode: 'read-only',
+    projectPath: '/example/miniprogram',
+    identity: {
+      source: 'dedicated-test-identity',
+      required: true,
+    },
+    executionControl: {
+      supervision: 'unattended',
+      identityPolicy: 'dedicated-test-identity',
+      dataPolicy: 'dedicated-test-data',
+      concurrencyPolicy: 'external-exclusive-lease',
+      leaseEnv: 'MINIPROGRAM_TEST_EXCLUSIVE_LEASE',
+    },
+    evidenceLevel: 'runtime-ui',
+    screenshotPolicy: 'disabled',
+    stateChanges: [],
+    cleanupPolicy: 'not-applicable',
+    steps: [{ action: 'open', path: '/pages/home/index' }],
+  }, null, 2));
+
+  const prepared = spawnSync(process.execPath, [
+    cli,
+    'prepare',
+    '--spec', specPath,
+    '--output', output,
+    '--run-id', '20260723T010001',
+  ], { encoding: 'utf8' });
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const preparation = JSON.parse(prepared.stdout);
+  const commonArgs = [
+    cli,
+    'run',
+    '--case', preparation.casePath,
+    '--report-dir', preparation.reportDir,
+    '--adapter', 'memory',
+    '--contract-digest', preparation.plan.contractDigest,
+    '--approve-plan-digest', preparation.plan.contractDigest,
+  ];
+  const leaseSecret = 'cli-external-lease-secret';
+
+  const blocked = spawnSync(process.execPath, commonArgs, {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      MINIPROGRAM_TEST_NODE_REEXEC: '1',
+      MINIPROGRAM_TEST_EXCLUSIVE_LEASE: leaseSecret,
+    },
+  });
+  assert.equal(blocked.status, 2);
+  assert.match(blocked.stderr, /UNATTENDED_APPROVAL_REQUIRED/);
+  assert.equal(fs.existsSync(path.join(preparation.reportDir, 'execution-claim.json')), false);
+
+  const executed = spawnSync(process.execPath, [
+    ...commonArgs,
+    '--approve-unattended',
+  ], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      MINIPROGRAM_TEST_NODE_REEXEC: '1',
+      MINIPROGRAM_TEST_EXCLUSIVE_LEASE: leaseSecret,
+    },
+  });
+  assert.equal(executed.status, 0, executed.stderr);
+  const result = JSON.parse(executed.stdout);
+  assert.equal(result.executionControl.supervision, 'unattended');
+  assert.equal(result.executionControl.leaseEvidencePresent, true);
+  assert.equal(result.contract.approvalBound, true);
+  assert.doesNotMatch(fs.readFileSync(path.join(preparation.reportDir, 'result.json'), 'utf8'), new RegExp(leaseSecret));
+});
+
 test('真实开发者工具执行缺少启动授权时在加载 SDK 前阻断', () => {
   const result = spawnSync(process.execPath, [
     cli,
@@ -149,6 +229,61 @@ test('无效开发者工具 CLI 在加载 SDK 和生成执行结果前阻断', (
   assert.equal(executed.status, 2, executed.stderr);
   assert.match(executed.stderr, /DEVTOOLS_CLI_INVALID/);
   assert.equal(fs.existsSync(path.join(preparation.reportDir, 'result.json')), false);
+});
+
+test('CLI 只根据新版 claim 终结中断执行且不启动 Adapter', () => {
+  const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-testing-cli-finalize-'));
+  claimExecution({
+    reportDir,
+    contractDigest: 'sha256:cli-interrupted',
+    caseId: 'TC-CLI-INTERRUPTED-001',
+    skillVersion: '0.13.0',
+    recoverySnapshot: {
+      case: {
+        mode: 'read-only',
+        inputSource: 'provided-spec',
+        evidenceLevels: ['runtime-ui'],
+        screenshotPolicy: 'safe-only',
+        cleanupPolicy: 'not-applicable',
+        identityRequired: false,
+        stateChangeCount: 0,
+        arrangementIds: [],
+        commitIds: [],
+        verificationLayers: [{ layer: 'runtime-ui', status: 'planned' }],
+        submissionPolicy: null,
+      },
+      contract: {
+        preparedDigest: 'sha256:cli-interrupted',
+        actualDigest: 'sha256:cli-interrupted',
+        approvedDigest: null,
+        approvalBound: false,
+      },
+      runtime: {
+        skillVersion: '0.13.0',
+        nodeVersion: process.version,
+        nodeBootstrap: 'current-process',
+        adapter: 'devtools',
+        executionMode: 'real-devtools',
+        devtoolsCliSource: 'standard',
+      },
+      startedAt: new Date().toISOString(),
+    },
+  });
+
+  const finalized = spawnSync(process.execPath, [
+    cli,
+    'finalize-interrupted',
+    '--report-dir', reportDir,
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, MINIPROGRAM_TEST_NODE_REEXEC: '1' },
+  });
+
+  assert.equal(finalized.status, 0, finalized.stderr);
+  const result = JSON.parse(finalized.stdout);
+  assert.equal(result.failure.code, 'EXECUTION_INTERRUPTED');
+  assert.equal(result.businessOutcome, 'not-verified');
+  assert.ok(fs.existsSync(path.join(reportDir, 'result.json')));
 });
 
 test('单一会话脚本为未知有状态结果生成不可变对账附件', () => {
