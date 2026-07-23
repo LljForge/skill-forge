@@ -308,6 +308,277 @@ test('automator 选择器查询和文本读取永不返回时 Adapter 自身有�
   }, 9469);
 });
 
+test('交互触发页面切换时文本断言放弃过渡页并重新读取当前页', async () => {
+  let cardTapped = false;
+  let currentPageReadsAfterTap = 0;
+  const cardElement = {
+    text: async () => '测试选项 2468',
+    tap: async () => {
+      cardTapped = true;
+    },
+  };
+  const bankPage = {
+    path: '/pages/bank-card/select',
+    $$: async () => [{
+      $$: async () => [{
+        $$: async () => [cardElement],
+      }],
+    }],
+  };
+  const transitionPage = {
+    path: '/pages/sign/index',
+    $$: async () => new Promise(() => {}),
+  };
+  const signPageText = { text: async () => '办理签约' };
+  const stableSignPage = {
+    path: '/pages/sign/index',
+    $$: async (selector) => (selector === 'view' ? [signPageText] : []),
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({
+        currentPage: async () => {
+          if (!cardTapped) return bankPage;
+          currentPageReadsAfterTap += 1;
+          return currentPageReadsAfterTap === 1 ? transitionPage : stableSignPage;
+        },
+        close: async () => {},
+      }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-navigation-transition-')),
+    portResolver: async () => 9470,
+    timeoutMs: 20,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 80,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await adapter.tapByRuntimeData(
+    ['.card-list', '.card-item', '.card-content'],
+    '2468',
+    { dataKey: 'selectionSuffix', match: 'suffix' },
+  );
+  await adapter.expectText('办理签约');
+  await adapter.stop();
+
+  assert.ok(currentPageReadsAfterTap >= 2);
+});
+
+test('页面切换后的嵌套选择器动作重新取得稳定当前页', async () => {
+  let currentPageReads = 0;
+  let taps = 0;
+  const transitionPage = {
+    $$: async () => new Promise(() => {}),
+  };
+  const button = {
+    tap: async () => {
+      taps += 1;
+    },
+  };
+  const stablePage = {
+    $$: async () => [{
+      $$: async () => [button],
+    }],
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({
+        currentPage: async () => {
+          currentPageReads += 1;
+          return currentPageReads === 1 ? transitionPage : stablePage;
+        },
+        close: async () => {},
+      }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-selector-transition-')),
+    portResolver: async () => 9471,
+    timeoutMs: 20,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 80,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await adapter.tapBySelectorPath(['van-dialog', 'button']);
+  await adapter.stop();
+
+  assert.ok(currentPageReads >= 2);
+  assert.equal(taps, 1);
+});
+
+test('多层选择器读取不得越过断言总期限后再执行点击', async () => {
+  let taps = 0;
+  const delayed = (value) => new Promise((resolve) => {
+    setTimeout(() => resolve(value), 20);
+  });
+  const button = {
+    tap: async () => {
+      taps += 1;
+    },
+  };
+  const thirdLayer = {
+    $$: async () => delayed([button]),
+  };
+  const secondLayer = {
+    $$: async () => delayed([thirdLayer]),
+  };
+  const page = {
+    $$: async () => delayed([secondLayer]),
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({
+        currentPage: async () => page,
+        close: async () => {},
+      }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-selector-deadline-')),
+    portResolver: async () => 9475,
+    timeoutMs: 100,
+    readAttemptTimeoutMs: 35,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 80,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await assert.rejects(
+    adapter.tapBySelectorPath(['first-level', 'second-level', 'button']),
+    (error) => error.code === 'AUTOMATION_READ_TIMEOUT',
+  );
+  await adapter.stop();
+
+  assert.equal(taps, 0);
+});
+
+test('页面切换后的运行时数据选择重新读取页面且只点击一次', async () => {
+  let currentPageReads = 0;
+  let taps = 0;
+  const transitionPage = {
+    $$: async () => new Promise(() => {}),
+  };
+  const card = {
+    text: async () => '测试选项 2468',
+    tap: async () => {
+      taps += 1;
+    },
+  };
+  const stablePage = {
+    $$: async () => [{
+      $$: async () => [card],
+    }],
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({
+        currentPage: async () => {
+          currentPageReads += 1;
+          return currentPageReads === 1 ? transitionPage : stablePage;
+        },
+        close: async () => {},
+      }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-runtime-data-transition-')),
+    portResolver: async () => 9472,
+    timeoutMs: 20,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 80,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await adapter.tapByRuntimeData(
+    ['.card-item', '.card-content'],
+    '2468',
+    { dataKey: 'selectionSuffix', match: 'suffix' },
+  );
+  await adapter.stop();
+
+  assert.ok(currentPageReads >= 2);
+  assert.equal(taps, 1);
+});
+
+test('页面切换期间 currentPage 挂起后重新读取稳定页面', async () => {
+  let currentPageReads = 0;
+  const expected = { text: async () => '页面已稳定' };
+  const stablePage = {
+    $$: async (selector) => (selector === 'view' ? [expected] : []),
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({
+        currentPage: async () => {
+          currentPageReads += 1;
+          if (currentPageReads === 1) return new Promise(() => {});
+          return stablePage;
+        },
+        close: async () => {},
+      }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-current-page-transition-')),
+    portResolver: async () => 9473,
+    timeoutMs: 20,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 80,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await adapter.expectText('页面已稳定');
+  await adapter.stop();
+
+  assert.ok(currentPageReads >= 2);
+});
+
+test('越过过渡页后稳定页面缺少文本时返回断言失败', async () => {
+  let currentPageReads = 0;
+  const transitionPage = {
+    $$: async () => new Promise(() => {}),
+  };
+  const stablePage = {
+    $$: async () => [],
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({
+        currentPage: async () => {
+          currentPageReads += 1;
+          return currentPageReads === 1 ? transitionPage : stablePage;
+        },
+        close: async () => {},
+      }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-missing-after-transition-')),
+    portResolver: async () => 9474,
+    timeoutMs: 20,
+    routeSettleMs: 0,
+    assertionTimeoutMs: 80,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await assert.rejects(
+    adapter.expectText('不存在的文案'),
+    (error) => error.code === 'ASSERTION_TEXT_NOT_FOUND',
+  );
+  await adapter.stop();
+
+  assert.ok(currentPageReads >= 2);
+});
+
 test('运行时数据选择多匹配时点击前失败关闭且错误不泄露真实值', async () => {
   const secret = '9182';
   let taps = 0;

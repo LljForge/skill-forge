@@ -1,6 +1,6 @@
 {
   "name": "miniprogram-test-skill-runtime",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "private": true,
   "description": "miniprogram-test Skill 的确定性微信小程序测试运行时",
   "engines": {

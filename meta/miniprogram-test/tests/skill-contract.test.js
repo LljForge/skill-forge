@@ -99,6 +99,9 @@ test('确定性参考保留单一入口、兼容命令和动作语义', () => {
   assert.match(reference, /零匹配.*失败层级/s);
   assert.match(reference, /所有 automator 选择器查询和文本读取.*有界超时/s);
   assert.match(reference, /AUTOMATION_READ_TIMEOUT/);
+  assert.match(reference, /页面切换.*重新取得当前页/s);
+  assert.match(reference, /只重试.*读取.*不重放.*点击.*提交/s);
+  assert.match(reference, /持续挂起.*AUTOMATION_READ_TIMEOUT/s);
 
   const readOnlyExample = JSON.parse(fs.readFileSync(
     path.join(skillRoot, 'assets/test-spec.example.json'),

@@ -239,6 +239,7 @@ function createDevtoolsAdapter({
   reportDir,
   portResolver = findAvailablePort,
   timeoutMs = 30_000,
+  readAttemptTimeoutMs = 1_000,
   routeSettleMs = 800,
   assertionTimeoutMs = 5_000,
   assertionPollMs = 250,
@@ -364,9 +365,21 @@ function createDevtoolsAdapter({
     if (remove && exceptionListener) remove('exception', exceptionListener);
   }
 
-  async function currentPage() {
+  async function currentPage(readTimeoutMs = timeoutMs) {
     if (!miniProgram) throw new Error('开发者工具会话尚未启动');
-    return withTimeout(miniProgram.currentPage(), timeoutMs, '读取当前页面超时');
+    return withAutomationReadTimeout(
+      miniProgram.currentPage(),
+      readTimeoutMs,
+      '当前页面读取',
+    );
+  }
+
+  async function readFromCurrentPage(readTimeoutMs, operation, reader) {
+    return withAutomationReadTimeout(
+      (async () => reader(await currentPage(readTimeoutMs)))(),
+      readTimeoutMs,
+      operation,
+    );
   }
 
   async function waitForElement(target, message, {
@@ -375,13 +388,33 @@ function createDevtoolsAdapter({
     failureCategory,
   } = {}) {
     const deadline = Date.now() + assertionTimeoutMs;
+    let lastReadTimeout = null;
     do {
-      const page = await currentPage();
-      const element = await findElement(page, target, { requireUnique, timeoutMs });
-      if (element) return element;
+      const remainingBeforeRead = Math.max(1, deadline - Date.now());
+      const attemptTimeoutMs = Math.min(
+        timeoutMs,
+        readAttemptTimeoutMs,
+        remainingBeforeRead,
+      );
+      try {
+        const element = await readFromCurrentPage(
+          attemptTimeoutMs,
+          '当前页面元素读取',
+          (page) => findElement(page, target, {
+            requireUnique,
+            timeoutMs: attemptTimeoutMs,
+          }),
+        );
+        lastReadTimeout = null;
+        if (element) return element;
+      } catch (error) {
+        if (!error || error.code !== 'AUTOMATION_READ_TIMEOUT') throw error;
+        lastReadTimeout = error;
+      }
       const remaining = deadline - Date.now();
       if (remaining > 0) await wait(Math.min(assertionPollMs, remaining));
     } while (Date.now() < deadline);
+    if (lastReadTimeout) throw lastReadTimeout;
     const error = new Error(message);
     if (failureCode) error.code = failureCode;
     if (failureCategory) error.category = failureCategory;
@@ -392,14 +425,35 @@ function createDevtoolsAdapter({
     validateSelectorPath(selectorPath);
     const deadline = Date.now() + assertionTimeoutMs;
     let missingLayer = 1;
+    let lastReadTimeout = null;
     do {
-      const page = await currentPage();
-      const resolved = await findUniqueSelectorPathElement(page, selectorPath, timeoutMs);
-      if (resolved.element) return resolved.element;
-      missingLayer = resolved.missingLayer;
+      const remainingBeforeRead = Math.max(1, deadline - Date.now());
+      const attemptTimeoutMs = Math.min(
+        timeoutMs,
+        readAttemptTimeoutMs,
+        remainingBeforeRead,
+      );
+      try {
+        const resolved = await readFromCurrentPage(
+          attemptTimeoutMs,
+          '当前页面选择器路径读取',
+          (page) => findUniqueSelectorPathElement(
+            page,
+            selectorPath,
+            attemptTimeoutMs,
+          ),
+        );
+        lastReadTimeout = null;
+        if (resolved.element) return resolved.element;
+        missingLayer = resolved.missingLayer;
+      } catch (error) {
+        if (!error || error.code !== 'AUTOMATION_READ_TIMEOUT') throw error;
+        lastReadTimeout = error;
+      }
       const remaining = deadline - Date.now();
       if (remaining > 0) await wait(Math.min(assertionPollMs, remaining));
     } while (Date.now() < deadline);
+    if (lastReadTimeout) throw lastReadTimeout;
     const error = new Error(`未找到选择器路径第 ${missingLayer} 层对应的唯一元素`);
     error.code = 'SELECTOR_PATH_ELEMENT_NOT_FOUND';
     error.category = 'automation';
@@ -528,29 +582,46 @@ function createDevtoolsAdapter({
       }
 
       const deadline = Date.now() + assertionTimeoutMs;
+      let lastReadTimeout = null;
       do {
-        const page = await currentPage();
-        const matches = await findRuntimeDataMatches(
-          page,
-          selectorPath,
-          runtimeValue,
-          match,
+        const remainingBeforeRead = Math.max(1, deadline - Date.now());
+        const attemptTimeoutMs = Math.min(
           timeoutMs,
+          readAttemptTimeoutMs,
+          remainingBeforeRead,
         );
-        if (matches.length > 1) {
-          const error = new Error(`运行时数据匹配到多个元素：${dataKey || 'unknown'}`);
-          error.code = 'RUNTIME_DATA_ELEMENT_AMBIGUOUS';
-          error.category = 'automation';
-          throw error;
-        }
-        if (matches.length === 1) {
-          await withTimeout(matches[0].tap(), timeoutMs, `点击运行时数据匹配元素超时：${dataKey || 'unknown'}`);
-          return;
+        try {
+          const matches = await readFromCurrentPage(
+            attemptTimeoutMs,
+            '当前页面运行时数据读取',
+            (page) => findRuntimeDataMatches(
+              page,
+              selectorPath,
+              runtimeValue,
+              match,
+              attemptTimeoutMs,
+            ),
+          );
+          lastReadTimeout = null;
+          if (matches.length > 1) {
+            const error = new Error(`运行时数据匹配到多个元素：${dataKey || 'unknown'}`);
+            error.code = 'RUNTIME_DATA_ELEMENT_AMBIGUOUS';
+            error.category = 'automation';
+            throw error;
+          }
+          if (matches.length === 1) {
+            await withTimeout(matches[0].tap(), timeoutMs, `点击运行时数据匹配元素超时：${dataKey || 'unknown'}`);
+            return;
+          }
+        } catch (error) {
+          if (!error || error.code !== 'AUTOMATION_READ_TIMEOUT') throw error;
+          lastReadTimeout = error;
         }
         const remaining = deadline - Date.now();
         if (remaining > 0) await wait(Math.min(assertionPollMs, remaining));
       } while (Date.now() < deadline);
 
+      if (lastReadTimeout) throw lastReadTimeout;
       const error = new Error(`未找到唯一的运行时数据匹配元素：${dataKey || 'unknown'}`);
       error.code = 'RUNTIME_DATA_ELEMENT_NOT_FOUND';
       error.category = 'automation';
