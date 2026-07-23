@@ -55,7 +55,9 @@ node <Skill 目录>/scripts/session.js install-deps --approve-dependency-install
 
 零匹配只做有界读取并报告失败层级；多匹配在动作前失败。所有 automator 选择器查询和文本读取由 Adapter 施加有界超时；底层 RPC 不返回时以 `AUTOMATION_READ_TIMEOUT` 确定失败，不能把超时当作零匹配。
 
-交互引发页面切换时，Adapter 会在断言总期限内放弃无响应的过渡页并重新取得当前页。该恢复只重试 `currentPage`、选择器和文本读取，不重放路由、点击、输入或提交。若最新的稳定读取确认目标缺失，返回对应的断言或未找到错误；若读取持续挂起，最终仍以 `AUTOMATION_READ_TIMEOUT` 失败。
+所有成功的 `tap`、`tapByRuntimeData`、`tapBySelectorPath`、`commit` 和 `commitBySelectorPath` 在返回前统一等待页面稳定，默认等待 `800ms`。这只增加点击后的等待，不重复查询动作目标，也不重放点击或提交。
+
+交互引发页面切换时，后续读取仍会在断言总期限内放弃无响应的过渡页并重新取得当前页。该兜底只重试 `currentPage`、选择器和文本读取，不重放路由、点击、输入或提交。若最新的稳定读取确认目标缺失，返回对应的断言或未找到错误；若读取持续挂起，最终仍以 `AUTOMATION_READ_TIMEOUT` 失败。
 
 ## 准备与批准
 

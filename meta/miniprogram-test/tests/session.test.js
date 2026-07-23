@@ -844,7 +844,12 @@ test('诊断事件未出现时用例失败且不能留下通过断言', async ()
     outputRoot: temporaryOutput(),
     runId: '20260721T100000E',
   });
-  const adapter = createAdapter({ kind: 'devtools', failOn: 'expectDiagnostic' });
+  const adapter = createAdapter({
+    kind: 'devtools',
+    failOn: 'expectDiagnostic',
+    failureCode: 'DIAGNOSTIC_EXPECTATION_NOT_MET',
+    failureCategory: 'assertion',
+  });
 
   const result = await runPrepared(prepared, { adapter });
 
@@ -1441,6 +1446,48 @@ test('Adapter 启动权限失败不冒充业务失败并保留机器错误码', 
   const report = fs.readFileSync(path.join(prepared.reportDir, 'report.md'), 'utf8');
   assert.match(report, /错误码：`AUTOMATION_PORT_PERMISSION_DENIED`/);
   assert.match(report, /业务结果：`not-verified`/);
+});
+
+test('真实 Adapter 在普通自动化动作失败后不冒充业务失败', async () => {
+  const prepared = prepareSession({
+    spec: {
+      ...readOnlySpec,
+      id: 'TC-READ-AUTOMATION-FAILURE-001',
+      title: '只读页面切换自动化失败',
+      screenshotPolicy: 'disabled',
+      steps: [
+        { action: 'open', path: '/pages/home/index' },
+        { action: 'tap', target: '.next-page' },
+        { action: 'expectText', text: '下一页' },
+      ],
+    },
+    outputRoot: temporaryOutput(),
+    runId: '20260723T017200',
+  });
+  const adapter = createAdapter({
+    kind: 'devtools',
+    devtoolsCliSource: 'standard',
+    failOn: 'tap',
+    failureCode: 'AUTOMATION_READ_TIMEOUT',
+    failureCategory: 'automation',
+  });
+
+  const result = await runPrepared(prepared, { adapter });
+
+  assert.equal(result.status, 'failed');
+  assert.equal(result.executionStatus, 'failed');
+  assert.equal(result.businessOutcome, 'not-verified');
+  assert.deepEqual(result.failure, {
+    code: 'AUTOMATION_READ_TIMEOUT',
+    category: 'automation',
+    message: 'tap 失败',
+  });
+  assert.equal(adapter.calls.filter(([name]) => name === 'tap').length, 1);
+  assert.equal(result.verificationLayers[0].status, 'not-verified');
+  assert.match(
+    fs.readFileSync(path.join(prepared.reportDir, 'report.md'), 'utf8'),
+    /业务结果：`not-verified`/,
+  );
 });
 
 test('只读用例聚合独立断言失败并继续后续断言与安全截图', async () => {

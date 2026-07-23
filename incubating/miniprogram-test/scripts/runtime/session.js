@@ -965,6 +965,10 @@ function deriveBusinessOutcome({
   if (commits.some((item) => item.status === 'unknown')) return 'unknown';
   if (runtime.executionMode !== 'real-devtools') return 'not-verified';
   if (failure && !adapterStarted) return 'not-verified';
+  if (
+    failure
+    && ['automation', 'infrastructure', 'environment-permission'].includes(failure.category)
+  ) return 'not-verified';
   if (failure && failure.category === 'assertion') return 'failed';
   if (failure && (!caseCompleted || failure.category === 'supplemental-check')) return 'failed';
 

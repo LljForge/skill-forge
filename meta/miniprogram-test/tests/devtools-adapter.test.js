@@ -1241,3 +1241,123 @@ test('运行时不支持监听时诊断断言失败关闭', async () => {
   );
   await adapter.stop();
 });
+
+test('五类公开点击动作成功返回前统一等待页面切换稳定且各自只点击一次', async (t) => {
+  const scenarios = [
+    ['tap', (adapter) => adapter.tap('.target')],
+    ['tapByRuntimeData', (adapter) => adapter.tapByRuntimeData(
+      ['.target'],
+      '目标项',
+      { dataKey: 'choice', match: 'exact' },
+    )],
+    ['tapBySelectorPath', (adapter) => adapter.tapBySelectorPath(['.target'])],
+    ['commit', (adapter) => adapter.commit('.target', { commitId: 'commit-target' })],
+    ['commitBySelectorPath', (adapter) => adapter.commitBySelectorPath(
+      ['.target'],
+      { commitId: 'commit-path-target' },
+    )],
+  ];
+
+  for (const [name, invoke] of scenarios) {
+    await t.test(name, async () => {
+      let tapCount = 0;
+      let transitionActive = false;
+      const element = {
+        text: async () => '目标项',
+        tap: async () => {
+          tapCount += 1;
+          transitionActive = true;
+          setTimeout(() => {
+            transitionActive = false;
+          }, 10);
+        },
+      };
+      const page = {
+        $: async () => null,
+        $$: async (selector) => (selector === '.target' ? [element] : []),
+      };
+      const adapter = createDevtoolsAdapter({
+        automator: {
+          launch: async () => ({
+            currentPage: async () => page,
+            close: async () => {},
+          }),
+        },
+        projectPath: '/example/miniprogram',
+        cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+        reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+        portResolver: async () => 9470,
+        timeoutMs: 100,
+        readAttemptTimeoutMs: 20,
+        routeSettleMs: 25,
+        assertionTimeoutMs: 80,
+        assertionPollMs: 1,
+      });
+
+      await adapter.start();
+      await invoke(adapter);
+      assert.equal(tapCount, 1);
+      assert.equal(transitionActive, false);
+      await adapter.stop();
+    });
+  }
+});
+
+test('点击后的稳定等待阻止过渡页读取污染后续稳定页断言', async () => {
+  let tapCount = 0;
+  let transitionActive = false;
+  let connectionPoisoned = false;
+  const expected = { text: async () => '办理签约' };
+  const backElement = {
+    tap: async () => {
+      tapCount += 1;
+      transitionActive = true;
+      setTimeout(() => {
+        transitionActive = false;
+      }, 10);
+    },
+  };
+  const bankPage = {
+    $$: async (selector) => (selector === '.back' ? [backElement] : []),
+  };
+  const transitionPage = {
+    $$: async () => {
+      connectionPoisoned = true;
+      return new Promise(() => {});
+    },
+  };
+  const stablePage = {
+    $$: async (selector) => {
+      if (connectionPoisoned) return new Promise(() => {});
+      return selector === 'view' ? [expected] : [];
+    },
+  };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async () => ({
+        currentPage: async () => {
+          if (tapCount === 0) return bankPage;
+          return transitionActive ? transitionPage : stablePage;
+        },
+        close: async () => {},
+      }),
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async () => 9471,
+    timeoutMs: 100,
+    readAttemptTimeoutMs: 5,
+    routeSettleMs: 25,
+    assertionTimeoutMs: 40,
+    assertionPollMs: 1,
+  });
+
+  await adapter.start();
+  await adapter.tapBySelectorPath(['.back']);
+  await adapter.expectText('办理签约');
+  await adapter.stop();
+
+  assert.equal(tapCount, 1);
+  assert.equal(connectionPoisoned, false);
+});

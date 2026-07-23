@@ -1,5 +1,16 @@
 # miniprogram-test 变更记录
 
+## 2026-07-23 · 0.17.2 点击后稳定等待与诚实业务结论
+
+- 新建 0.17.1 真实认证只读前向验证页面切换恢复。首个动态银行卡用例因当前列表持续为空而在点击前以 `RUNTIME_DATA_ELEMENT_NOT_FOUND` 结束，属于前置数据不成立；随后改用不依赖银行卡数据的“进入选择页 → 唯一返回控件 → 办理签约文本”路径，稳定复现返回点击后的 `AUTOMATION_READ_TIMEOUT`，证明仅在读取超时后重取页面不足以恢复已被过渡页读取污染的 automator 连接。
+- 同路径最小真实探针确认：点击返回后立即读取会失败，点击后先等待 `800ms` 再读取则通过；稳定页面文本扫描只需约 `68ms`。根因是 `Element.tap()` 在 `navigateBack` 完成前返回，不是稳定页读取本身过慢，也不是签约个案不支持。
+- 五类公开点击动作 `tap`、`tapByRuntimeData`、`tapBySelectorPath`、`commit` 与 `commitBySelectorPath` 成功后统一复用 `routeSettleMs`，默认等待 `800ms` 再返回。等待期间不重新定位、不重放点击或提交；点击异常的既有 `commitDispatched` 与未知结果边界不变，0.17.1 的有界读恢复继续作为兜底。
+- 修正业务结论聚合：`automation`、`infrastructure` 和 `environment-permission` 失败报告 `businessOutcome: not-verified`，不再冒充业务失败；明确的断言失败仍为 `failed`，任一提交未知仍优先为 `unknown`，整体执行失败仍保持 `status / executionStatus: failed`。
+- TDD 先取得五类点击过早返回、过渡页读取污染和普通自动化失败误报业务失败的红灯，再以最小实现转绿；诊断事件缺失与捕获能力缺失继续分别保持断言失败和基础设施未验证。
+- Node.js 22.23.1 与 24.12.0 全量均为 154/154；无依赖隔离副本 154/154。Node 24 离线安装后依赖 `ready`，离线审计 0 漏洞；结构、源/隔离/个人安装一致性和非依赖目录零符号链接均通过。
+- 全新真实认证只读前向 `navigation-back-readonly-20260723-03` 单次通过：7/7 普通动作 checkpoint 完整，结果 `passed / verified`，0 commit、0 截图、无重试；未选择银行卡或产品，未发送或填写验证码，未确认协议，未签约。
+- 规格/结果结构、动作集合、依赖集合、`session.js` CLI 和核心指导式 `SKILL.md` 不变；包版本升级到 `0.17.2`，回滚点为 `5c15664`。真实双提交业务链仍未执行。
+
 ## 2026-07-23 · 0.17.1 页面切换有界读取恢复
 
 - 将 run05 的最小诊断结论实现为通用 Adapter 能力：交互触发页面切换后，若过渡页的选择器读取或 `currentPage` 本身挂起，会在原断言总期限内放弃该次读取并重新取得当前页；没有签约、银行卡或验证码专用分支。

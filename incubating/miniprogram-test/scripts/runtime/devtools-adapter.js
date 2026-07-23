@@ -382,6 +382,10 @@ function createDevtoolsAdapter({
     );
   }
 
+  async function settleAfterTap() {
+    if (routeSettleMs > 0) await wait(routeSettleMs);
+  }
+
   async function waitForElement(target, message, {
     requireUnique = true,
     failureCode,
@@ -554,6 +558,7 @@ function createDevtoolsAdapter({
     async tap(target) {
       const element = await waitForElement(target, `未找到可操作元素：${target}`);
       await withTimeout(element.tap(), timeoutMs, `点击元素超时：${target}`);
+      await settleAfterTap();
     },
 
     async tapByRuntimeData(selectorPath, runtimeValue, { dataKey, match } = {}) {
@@ -611,6 +616,7 @@ function createDevtoolsAdapter({
           }
           if (matches.length === 1) {
             await withTimeout(matches[0].tap(), timeoutMs, `点击运行时数据匹配元素超时：${dataKey || 'unknown'}`);
+            await settleAfterTap();
             return;
           }
         } catch (error) {
@@ -632,6 +638,7 @@ function createDevtoolsAdapter({
       const element = await waitForSelectorPath(selectorPath);
       assertElementAction(element, 'tap');
       await withTimeout(element.tap(), timeoutMs, '点击选择器路径元素超时');
+      await settleAfterTap();
     },
 
     async commit(target, { commitId } = {}) {
@@ -654,6 +661,7 @@ function createDevtoolsAdapter({
         error.commitDispatched = true;
         throw error;
       }
+      await settleAfterTap();
     },
 
     async commitBySelectorPath(selectorPath, { commitId } = {}) {
@@ -671,6 +679,7 @@ function createDevtoolsAdapter({
         error.commitDispatched = true;
         throw error;
       }
+      await settleAfterTap();
     },
 
     async fill(target, value) {
