@@ -27,7 +27,7 @@ description: codex 全包实现并自测,Claude 只做头尾 + 安全关键任�
 
 判定:数字 → 任务号;`next` → 接续;其余文本 → 自由任务。**主力是计划模式。**
 
-**自由模式**复用执行流程步骤 0、2–5,但:**步骤 0 只做分支安全 + 工作区 baseline + 安全关键判定**,跳过 sidecar exclude、台账读取/初始化、`[~]` 恢复(自由模式无计划、无台账、无 sidecar);**跳过步骤 1「抽 brief」**(brief 即用户描述,controller 稍作结构化);**步骤 2 用内联结构化任务描述替代 brief 文件路径,codex report 完整内联回传**(无 `<N>`/`<计划名>`,不落 sidecar 文件,controller 从 Agent 返回值读);**步骤 4** 派 subagent 审时,任务要求同样用**内联任务描述**替代 `task-<N>-brief.md` 路径;**跳过步骤 6 的台账更新**(仍照常 commit)。安全关键自由任务**原则上禁用 `--lite`**;用户坚持跳审时,把「风险接受」写进 **内联 report + 最终回执**(自由模式无 ledger、无 sidecar 文件)。其余分工、收据、安全关键审查、软交接不变。
+**自由模式**复用执行流程步骤 0、2–5,但:**步骤 0 只做分支安全 + 工作区 baseline + 安全关键判定**,跳过 sidecar exclude、台账读取/初始化、`[~]` 恢复(自由模式无计划、无台账、无 sidecar);**跳过步骤 1「抽 brief」**(brief 即用户描述,controller 稍作结构化);**步骤 2 的 prompt 用结构化任务描述(即用户请求)替代 brief 文件引用,写临时 prompt 文件走 codex exec stdin;report 经 `-o` last-msg 文件回传,controller 从该文件读**(无 `<N>`/`<计划名>`、无 sidecar `task-<N>-report.md`);**步骤 4** 派 subagent 审时,任务要求同样用**内联任务描述**替代 `task-<N>-brief.md` 路径;**跳过步骤 6 的台账更新**(仍照常 commit)。安全关键自由任务**原则上禁用 `--lite`**;用户坚持跳审时,把「风险接受」写进 **`-o` last-msg report + 最终回执**(自由模式无 ledger、无 sidecar 文件)。其余分工、收据、安全关键审查、软交接不变。
 
 ## 计划定位（工具无关）
 - `--plan <path>` 优先;否则自动探测常见位置(`docs/superpowers/plans/*.md`、`docs/recon-driven-dev/*/tasks.md`、`docs/*/tasks.md` 等)+ 最近修改。唯一候选 → 确认即用;多个/模糊 → **询问用户**。
@@ -38,11 +38,11 @@ description: codex 全包实现并自测,Claude 只做头尾 + 安全关键任�
 
 `progress.md` 格式:
 ```markdown
-# codex-task 进度 · docs/recon-driven-dev/2026-07-06-unify-customer-qcc/tasks.md
+# codex-task 进度 · <计划文件路径>
 
-- [x] 任务 1 · 企查查字段映射 prefactor
-      commit a1b2c3d · tests EnterpriseQccCompanyDataMapperTest(Tests run: 8) · review n/a(非关键)
-- [~] 任务 2 · 业务入口切企查查
+- [x] 任务 1 · <任务标题>
+      commit a1b2c3d · tests FooServiceTest(Tests run: 8) · review n/a(非关键)
+- [~] 任务 2 · <任务标题>
 - [ ] 任务 3 · ...
 ```
 `[ ]` 待办 · `[~]` 进行中 · `[x]` 完成。`next` 读此表挑第一个非 `[x]`。跨 superpowers/recon/未来工具统一。
@@ -60,44 +60,71 @@ description: codex 全包实现并自测,Claude 只做头尾 + 安全关键任�
 
 ### 0. 前置检查
 - **分支安全 + `--branch` 授权**:处于 `main`/`master`/`prod` 且**未给 `--branch`** → **停下**要求用户提供。给了 `--branch <name>` = 用户**显式授权在主干上创建/切换**:分支不存在则 `git switch -c <name>`、已存在则切到它;**dirty worktree / detached HEAD / 托管 worktree 下不切,只报告限制**。**绝不无授权自动切**。解析顺序:**先解析 flags,再用剩余 positional** 判断数字 / `next` / 自由任务。
-- **Sidecar 本地状态**:把 `.codex-task/` 规则**幂等写入**该仓库 exclude 文件——用 `EXCLUDE_FILE="$(git -C <repo> rev-parse --git-path info/exclude)"` 定位(普通 checkout 与 linked worktree 都正确;worktree 的 `.git` 是文件、`<repo>/.git/info/exclude` 不存在,故**不拼字符串**),规则只出现一次,再 `git check-ignore -v <sidecar 文件>` 确认生效。台账是**本地 controller 状态**,不进产品 commit——由此它对下方基线不可见、也不被 `ls-files --others --exclude-standard` / reviewer 的 untracked 采集捞到。
+- **Sidecar 本地状态**:把 `.codex-task/` 规则**幂等写入**该仓库 exclude 文件——用 `EXCLUDE_FILE="$(git -C <repo> rev-parse --git-path info/exclude)"` 定位(linked worktree 下同样正确,**勿手拼 `.git/info/exclude` 路径**),规则只出现一次,再 `git check-ignore -v <sidecar 文件>` 确认生效。台账是**本地 controller 状态**,不进产品 commit——由此它对下方基线不可见、也不被 `ls-files --others --exclude-standard` / reviewer 的 untracked 采集捞到。
 - **台账首跑初始化**:台账不存在时,用「计划定位」的任务头正则解析计划、生成 `progress.md`(所有任务置 `[ ]`),再继续。不假设 `progress.md` 已存在。
 - **工作区所有权基线**:派发前记录 `git status --porcelain=v1`。默认要求 tracked/index 干净(sidecar 已 exclude 不计);**目标文件与既有未提交改动重叠 → 停车请用户裁决,绝不自动合并或提交**。
 - 读台账,确认目标任务未 `[x]`(已完成则提示、不重复);**遇 `[~]` 先按「`[~]` 崩溃恢复」表恢复,再继续**。
 - **判定是否安全关键**(清单见下)或用户加了 `--secure`。
-- **并发约束(运行假设,暂不加锁)**:同一仓库同一时刻只跑一个 codex-task/codex-batch controller;companion 的 active-task 拒绝仅限当前会话、**跨会话并发不设防**——有未结束后台任务时,新调用先看 `/codex:status` 再决定。
+- **并发约束(运行假设,暂不加锁)**:同一仓库同一时刻只跑一个 codex-task/codex-batch controller,且**该 workspace 不能有其他 agent 在写**(别的会话、桌面端 AI 应用的常驻 sandbox 都算)——否则工作树会在 controller 眼皮下变动、git 对账全乱(实测踩过:改动 grep 得到却 `git diff` 为空)。除 `git status` 基线要干净,拿不准就查有无其他 agent 进程占用本 workspace(如 macOS 上 `ps aux | grep 'codex sandbox'`)。
 
 ### 1. 提取任务 brief（无脚本、工具无关）
 主线 Claude 读定位到的计划,把该任务整段 **verbatim** 抽进 `task-<N>-brief.md`,并补**跨任务上下文**(前序任务已落地、本任务要用、但 brief 不含的接口签名/常量/依赖)。台账标 `[~]`。文件交接,避免污染主线上下文。
 
-### 2. 派 codex 实现 + 自测
-用 Agent 工具、`subagent_type: codex:codex-rescue`、`run_in_background: false`(有界任务;超大/开放任务可 background)。prompt **必含**:
+- **「自测指令（环境前置）」段(有则必带,防自测卡环境)**:先在仓库 `CLAUDE.md`/`AGENTS.md`/`README`/CI 配置里找**已记录的、经验证的构建·测试命令或环境前置**(构建工具/运行时版本、依赖源与离线标志、单模块/单测跑法等)。
+  - **找得到** → 抽成一条**可直接照抄的完整命令**写进 brief,明令 codex「优先照此自测」。
+  - **找不到** → 在 brief 里**显式声明"本仓未记录自测环境"**,要求 codex 自行从 CI/README 探测、跑本任务相关测试,并在 report 报告它**实际所用的命令与环境**。
+  - 宁可显式写"未知、需 codex 自查"也不留空——环境前置缺失又靠盲猜,是自测卡死的头号原因。
+
+### 2. 派 codex 实现 + 自测（controller 后台 Bash 跑 codex exec）
+controller 用**后台 Bash 直接跑 `codex exec`**(不经任何子代理/转发壳)。**后台 Bash 是 harness 原生跟踪的:codex exec 进程一退出,controller 自动被唤醒**——通知不再丢失,这是本 skill 不再「卡住」的机制根基。派发即 `run_in_background: true`,不按任务时长分流(轻重任务同一条路)。
+
+墙钟兜底用 `perl`(**macOS 无 `timeout`/`gtimeout`**,codex exec 自身也无超时参数;perl 各平台自带)。命令骨架:
+```bash
+perl -e 'alarm shift @ARGV; exec @ARGV' <上限秒数> \
+  codex exec --sandbox workspace-write --cd <仓库根> \
+  <沙箱写权推导,见下> \
+  -o <sidecar>/task-<N>-last-msg.md - < <sidecar>/task-<N>-prompt.txt
+```
+
+**沙箱写权推导(工具无关,不写死任何路径)**——从 brief 的「自测指令(环境前置)」段推导:
+- 构建工具的本地缓存/仓库**在 workspace 外** → `--add-dir <该路径>`(路径读自项目记录的配置,不猜默认值);
+- 自测需拉远端依赖(私服/registry) → 加 `-c sandbox_workspace_write.network_access=true`;**本地缓存齐全则优先离线、不开网**(缓存预热后离线可跑通,开网只作缺件回退);
+- 项目未记录环境 → 不加特殊参数,要求 codex 自探并在 report 报告所用命令与环境。
+
+**prompt 写入 `<sidecar>/task-<N>-prompt.txt`(codex exec 从 stdin 读),必含**:
 - 一句话任务定位 + brief 文件路径("只读这个 brief,别读整个 plan")
 - 工作目录(仓库根)、当前分支(**勿切换**)
 - 指向仓库根 `AGENTS.md`(语言/注释/版本约束)
 - **跨任务上下文**(见上)
-- 硬约束:**write 模式**;实现后**必须自测**——用项目指定构建工具跑本任务相关测试(离线优先),report 按通用收据框贴 `Verification command`/`Exit code`/`Targets`/`Summary`/`Tests run`(工具能给计数才填 N);**禁止 `git add/commit`**;做代码级自审
+- 硬约束:实现后**必须自测**——brief 有「自测指令(环境前置)」就**优先照抄**、离线优先;brief 声明未记录环境时,**自行从 CI/README 探测**后再跑并在 report 报告所用命令与环境。report 按通用收据框贴 `Verification command`/`Exit code`/`Targets`/`Summary`/`Tests run`(工具能给计数才填 N);**禁止 `git add/commit`**;做代码级自审
+- **自测止损(防卡环境,必写进 prompt)**:自测**最多 2 次尝试**;若因环境(运行时版本不符、依赖源不可达、本地缓存缺件)跑不通,**严禁循环重试**——降级为**仅编译验证**(`test-compile`/`compile` 等),收据如实标 `Tests run: N/A` + `Reason: env-blocked` + `Risk: <中/高>`;若连编译都因环境失败,**立即返回 `BLOCKED`** 并附已完成改动清单 + 具体卡点,交回 controller,不空转。(单条命令挂死另有外层 `perl alarm` 墙钟兜底,不靠 codex 自觉。)
 - **文件范围（放宽)**:默认只改 brief 列出文件,**允许新增/修改直接相关的测试/fixture/类型声明**;其它越界须在 report 单列原因 + 返回 `DONE_WITH_CONCERNS`
-- **计划模式**:report 写到 sidecar `task-<N>-report.md`,只回简短状态(`DONE` / `DONE_WITH_CONCERNS` / `NEEDS_CONTEXT` / `BLOCKED`)+ 改动清单 + **完整收据(见铁律通用收据框)** + 一句自审。**自由模式**:无 sidecar,**完整 report(含收据)直接内联回传**
-- 注意:codex 子任务可能被客户端超时切断但仍完成了改动——**以工作区实际 `git status`/`git diff` 为准**
-- **切勿写"只诊断/只读/不要改代码"**——那会触发只读沙箱,连编译产物都写不了。要明确"这是需要写权限的实现+验证任务"
+- **计划模式**:report 写到 sidecar `task-<N>-report.md`,末尾回一行终态(`DONE` / `DONE_WITH_CONCERNS` / `NEEDS_CONTEXT` / `BLOCKED`)+ 改动清单 + **完整收据(见铁律通用收据框)** + 一句自审。**自由模式**:无 sidecar,report 直接写 `-o` 指定的 `last-msg` 文件,controller 从那里读
+- **明确这是实现+验证任务,不是只读诊断**——要求 codex 正常写文件、编译、跑测试(`--sandbox workspace-write` 已给写权,但 prompt 里别写「只读/只诊断/别改代码」,那会诱导 codex 自我设限)
+
+派发后 controller **不干等、不轮询**:codex exec 进程退出即被 harness 自动唤醒,然后读 `task-<N>-report.md`(计划模式)或 `-o` last-msg(自由模式)+ 进程退出码,按 §2.5 取动作进步骤 3。旧派发链「收不到 DONE 通知、拿到空返回」的整类问题已随机制消除,无对账脚本、无 job JSON 兜底。
 
 ### 2.5 Codex 终态 → controller 动作(单一真相,codex-batch 引用本表)
 
-| Codex 返回 | controller 动作 |
+终态取自 report 末行 + 进程退出码(`0` 正常;`142`=perl 墙钟杀,即 128+SIGALRM,疑挂死;其它非 0=异常)。
+
+| Codex 终态 / 进程状态 | controller 动作 |
 |---|---|
-| `DONE` | 进收据验证(step 3) |
+| `DONE`,退出码 0 | 进收据验证(step 3) |
 | `DONE_WITH_CONCERNS` | 硬停,呈现发现 + 建议 |
 | `NEEDS_CONTEXT` | 硬停,补齐上下文后重新派发 |
 | `BLOCKED` | 硬停,报告阻塞条件 |
-| 调用失败且**无改动** | 报失败,**不自造替代实现** |
-| 超时/失败但**有改动** | 先审计实际 `git diff`,标记 partial,**禁止直接 commit** |
+| `BLOCKED` 因 env-blocked(自测/编译卡环境) | 硬停,核对环境前置:brief 给漏了/仓库有记录 → 补进 brief 重派;仓库确未记录 → 让 codex 报告卡点、必要时交用户确认环境,勿让 codex 盲猜空转 |
+| 退出码 `142`(perl 墙钟杀,疑挂死) | 审计实际 `git diff`,标 partial,**禁止直接 commit**;查卡点(常是单条自测命令挂死),必要时缩短命令/补环境前置重派 |
+| 进程非 0 退出且**工作区无改动** | 报失败,**不自造替代实现** |
+| 进程异常/被杀但**有改动** | 先审计实际 `git diff`,标记 partial,**禁止直接 commit** |
 
 ### 3. 收据确认 + commit 前最小机器验证（controller 必做,低 token）
 ```bash
 git diff --check      # 冲突标记 / 坏空白
 git status --short     # 改动是否越界
 ```
++ **对照 brief 通读 `git diff`(每个任务都做,补「查偏离」缺口)**:controller 亲自扫一遍改动,核对**只做了 brief 要的事**、无夹带无关改动、无悄悄的行为变更——不派 subagent、不重跑构建,几 k token;非安全关键任务也不省(这是「Claude 尾验收:看差异、查偏离」的一环,越界靠此拦而非只靠 codex 自报)。
 + 确认 report 的 `Targets`**确实存在或可执行**(测试文件/package/suite/check 名,非仅 Java 测试类);测试成本低或 report 可疑(`Targets` 可疑/不相关、`Exit code` 非 0、改动越界、`DONE_WITH_CONCERNS`)→ **复跑**本任务相关测试。非安全关键任务不逐个复跑——省 token。
 - **`Tests run: N/A` 例外**:docs / 纯配置 / 删死代码 / 类型声明调整类任务,收据仍用**完整框**、仅 `Tests run` 填 N/A:
   ```

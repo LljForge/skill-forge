@@ -47,6 +47,9 @@ description: 编排 codex-task 沿实现计划连续推进多任务,遇 checkpoi
 
 ### 2. Checkpoint 集合（硬停）
 终态→动作依 codex-task 的 §2.5「Codex 终态 → controller 动作」表;本节列的是其中触发**整批硬停**的子集。遇任一即停,不再推进后续:
+
+> **进程退出即唤醒,无「空返回」误停**:codex exec 经 controller 后台 Bash 派发,进程一退出 controller 自动被唤醒——旧的「收不到通知→误判失败停批」整类已消除,不再需要对账脚本。读 report 末行终态 + 进程退出码,按 codex-task §2.5 处理:退出码 `142`(perl 墙钟杀 / 疑挂死)是 **partial 不是硬停**,审计 `git diff` 后按 §2.5 决定重派或裁决,**决不自造替代实现**。
+
 - codex 返回 `DONE_WITH_CONCERNS` / `BLOCKED` / `NEEDS_CONTEXT`。
 - 收据 / 测试校验失败(测试未过、改动越界、**声称的 `Targets` 不存在或不相关**)。
 - 安全关键任务的任务内审查出 **Critical/Important**。

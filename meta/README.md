@@ -48,7 +48,7 @@ done
 
 ## 新增一个 skill 的账
 
-`mkdir meta/<名>/`，按需建文件。不必凑齐五件——`skills/codex-task` 至今没有账，也没问题。
+`mkdir meta/<名>/`，按需建文件。不必凑齐五件——只有一份 BACKLOG（如 codex-task）也没问题。
 
 ## 优化某个 skill 时
 
@@ -59,6 +59,7 @@ done
 | skill | 位置 | 账 |
 |---|---|---|
 | codebase-exploration | `skills/` | MAINTAINING · BACKLOG · COVERAGE · CHANGELOG · theory-foundation |
+| codex-task | `skills/` | BACKLOG（含 2026-07-25 插件稳定性调查证据）· CHANGELOG |
 | recon-driven-dev | `skills/` | MAINTAINING（含实测打磨协议 + 启动 Prompt）· BACKLOG · EVAL-COVERAGE · CHANGELOG |
 | skill-tempering | `skills/` | MAINTAINING · theory-foundation |
 | module-brief | `skills/` | CHANGELOG |
