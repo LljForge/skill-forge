@@ -59,7 +59,7 @@ done
 | skill | 位置 | 账 |
 |---|---|---|
 | codebase-exploration | `skills/` | MAINTAINING · BACKLOG · COVERAGE · CHANGELOG · theory-foundation |
-| codex-task | `skills/` | MAINTAINING（含实跑打磨协议：靶场卫生闸 + 五层归因阶梯 + 分工经济学尺）· BACKLOG（含 2026-07-25 插件稳定性调查证据）· COVERAGE · CHANGELOG |
+| codex-task | `skills/` | MAINTAINING（含实跑打磨协议：一轮＝连打 next 的 N 个任务；靶场卫生闸 + 五层归因阶梯 + 分工经济学尺）· BACKLOG（含 2026-07-25 插件稳定性调查证据 + 待验假设）· COVERAGE · CHANGELOG |
 | recon-driven-dev | `skills/` | MAINTAINING（含实测打磨协议 + 启动 Prompt）· BACKLOG · EVAL-COVERAGE · CHANGELOG |
 | skill-tempering | `skills/` | MAINTAINING · theory-foundation |
 | module-brief | `skills/` | CHANGELOG |
