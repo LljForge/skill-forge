@@ -41,7 +41,7 @@ node <Skill 目录>/scripts/session.js install-deps --approve-dependency-install
 
 从 `assets/test-spec.example.json`、`assets/test-spec.stateful.example.json` 或 `assets/test-spec.unattended.example.json` 选择最接近的结构版本 1 规格，在临时目录填充。`id` 与 `run-id` 只用 1–64 位字母、数字、点、下划线或连字符，并以字母或数字开头；不得把用户输入直接拼成路径。
 
-规格记录输入来源、身份、前置条件、步骤、预期、状态变化、证据层级、源码证据、补充检查和开放问题。会改变执行路径的开放问题未清零时只能准备草案，不能运行。运行时值只从 `testData` 对应环境变量读取，持久化内容只记录数据键。
+规格记录输入来源、身份、前置条件、步骤、预期、状态变化、证据层级、源码证据、补充检查和开放问题。会改变执行路径的开放问题未清零时只能准备草案，不能运行。运行时值只从 `testData` 对应环境变量读取，持久化内容只记录数据键。`prepare` 在写文件前拒绝疑似完整银行卡、验证码或凭据字面量并返回 `PERSISTENT_SENSITIVE_LITERAL`；错误不回显命中的值。
 
 动作词汇是确定性运行时的兼容接口，不限制 Agent 在其他只读工具中的做法：
 
@@ -55,9 +55,9 @@ node <Skill 目录>/scripts/session.js install-deps --approve-dependency-install
 
 零匹配只做有界读取并报告失败层级；多匹配在动作前失败。所有 automator 选择器查询和文本读取由 Adapter 施加有界超时；底层 RPC 不返回时以 `AUTOMATION_READ_TIMEOUT` 确定失败，不能把超时当作零匹配。
 
-所有成功的 `tap`、`tapByRuntimeData`、`tapBySelectorPath`、`commit` 和 `commitBySelectorPath` 在返回前统一等待页面稳定，默认等待 `800ms`。这只增加点击后的等待，不重复查询动作目标，也不重放点击或提交。
+所有成功的 `tap`、`tapByRuntimeData`、`tapBySelectorPath`、`commit` 和 `commitBySelectorPath` 在返回前统一等待页面稳定，默认等待 `800ms`。真实只读探针证明默认值不足时，`run` 可追加 `--route-settle-ms <0-10000>` 调整本轮等待，并在报告中记录实际值。这只增加点击后的等待，不重复查询动作目标，也不重放点击或提交。不改变已准备执行脚本的等待调参不需要重新取得业务批准；数据、步骤、提交点或脚本摘要变化仍必须重新准备和批准。
 
-交互引发页面切换时，后续读取仍会在断言总期限内放弃无响应的过渡页并重新取得当前页。该兜底只重试 `currentPage`、选择器和文本读取，不重放路由、点击、输入或提交。若最新的稳定读取确认目标缺失，返回对应的断言或未找到错误；若读取持续挂起，最终仍以 `AUTOMATION_READ_TIMEOUT` 失败。
+交互引发页面切换时，后续读取仍会在断言总期限内放弃无响应的过渡页并重新取得当前页。该兜底只重试 `currentPage`、选择器和文本读取，不重放路由、点击、输入或提交。若最新的稳定读取确认目标缺失，返回对应的断言或未找到错误；若读取持续挂起，最终仍以 `AUTOMATION_READ_TIMEOUT` 失败。提交前的该错误表示自动化执行失败和业务尚未验证，不表示业务失败或平台不支持。
 
 ## 准备与批准
 
@@ -83,6 +83,8 @@ node <Skill 目录>/scripts/session.js run \
   --service-port-confirmed \
   --approve-startup-effects
 ```
+
+页面切换速度与默认等待不匹配时，可在不改写用例脚本的前提下追加 `--route-settle-ms <0-10000>`。
 
 真实 Adapter 需要监听本地回环端口。调用命令工具时直接申请对应受控权限，不先在必然无套接字权限的沙箱执行再把第二次当重试。`AUTOMATION_PORT_PERMISSION_DENIED` 后停止。
 

@@ -12,15 +12,19 @@ const statefulExamplePath = path.join(skillRoot, 'assets/test-spec.stateful.exam
 const unattendedExamplePath = path.join(skillRoot, 'assets/test-spec.unattended.example.json');
 const sessionScriptPath = path.join(skillRoot, 'scripts/session.js');
 
-test('Skill 把陌生场景的判断权留给 Agent，只在风险边界收紧自由度', () => {
+test('Skill 只保留小程序专属契约，不教授 Agent 通用测试与调试方法', () => {
   const skill = fs.readFileSync(skillPath, 'utf8');
   assert.match(skill, /默认 Agent 已具备.*测试设计.*代码阅读.*调试/s);
-  assert.match(skill, /陌生场景.*自主侦察/s);
-  assert.match(skill, /不得仅因.*没有预置动作.*不支持/s);
-  assert.match(skill, /只读.*自由选择.*工具/s);
+  assert.match(skill, /只补充微信小程序特有事实、证据.*安全边界/s);
+  assert.match(skill, /缺少预置动作.*不等于.*unsupported/s);
+  assert.match(skill, /只读.*不要求.*session\.js/s);
   assert.match(skill, /状态变化.*低自由度.*确定性/s);
-  assert.match(skill, /缺少现成动作.*脚本第一次失败.*尚未侦察.*平台不支持/s);
   assert.match(skill, /businessOutcome.*executionStatus.*unsupported/s);
+  assert.doesNotMatch(skill, /先自主侦察源码与运行时/);
+  assert.doesNotMatch(skill, /先判断场景需要什么能力/);
+  assert.doesNotMatch(skill, /先测试用户真正关心的行为/);
+  assert.doesNotMatch(skill, /工具失败时先判断是选择器、时序、权限、环境/);
+  assert.doesNotMatch(skill, /临时探针或一次性脚本/);
 });
 
 test('Skill 用渐进披露区分核心指导、确定性运行时和有状态安全协议', () => {
@@ -46,7 +50,10 @@ test('Skill 用渐进披露区分核心指导、确定性运行时和有状态�
 
   const agents = fs.readFileSync(agentsPath, 'utf8');
   assert.match(agents, /display_name:\s*"微信小程序测试指导"/);
-  assert.match(agents, /default_prompt:\s*".*\$miniprogram-test.*自主侦察.*"/);
+  assert.match(
+    agents,
+    /default_prompt:\s*".*\$miniprogram-test.*测试方案.*可读脚本.*分层证据报告.*"/,
+  );
 });
 
 test('核心 Skill 是自包含、轻量且证据诚实的入口', () => {
@@ -54,13 +61,14 @@ test('核心 Skill 是自包含、轻量且证据诚实的入口', () => {
   assert.doesNotMatch(skill, /\[TODO:/);
   assert.match(skill, /自然语言功能目标或用户提供的测试用例/);
   assert.match(skill, /测试方案、可读测试脚本和测试报告/);
-  assert.match(skill, /环境检查属于测试流程/);
   assert.match(skill, /只读测试.*不因普通流程重复请求确认/s);
   assert.match(skill, /发送验证码、造数、绑定、签约、支付、删除、清理/);
-  assert.match(skill, /不生成 manifest、setup-state、framework 副本、Probe Pack/);
+  assert.match(skill, /允许在业务项目中落地.*测试方案.*可读脚本.*报告.*证据/s);
+  assert.match(skill, /不得提交这些产物/);
+  assert.match(skill, /不修改业务源码、依赖或配置.*不建立持久化测试框架/s);
+  assert.doesNotMatch(skill, /manifest、setup-state、framework 副本、Probe Pack/);
   assert.match(skill, /memory Adapter.*不能冒充真实微信开发者工具测试/s);
   assert.match(skill, /敏感值只在运行时注入/);
-  assert.match(skill, /不向被测项目引入持久化测试框架、项目级依赖/);
   assert.doesNotMatch(skill, /miniprogram-testing-plugin|\.codex-plugin|plugins\/miniprogram-testing/);
   assert.doesNotMatch(skill, /GMZB|edoc-weixin-fe|meta\/miniprogram-test/);
 });
@@ -79,6 +87,8 @@ test('确定性参考保留单一入口、兼容命令和动作语义', () => {
   assert.match(reference, /Node\.js.*22\/24/s);
   assert.match(reference, /--cli-path.*WECHAT_DEVTOOLS_CLI.*macOS.*Windows/s);
   assert.match(reference, /AUTOMATION_PORT_PERMISSION_DENIED/);
+  assert.match(reference, /--route-settle-ms/);
+  assert.match(reference, /不改变.*执行脚本.*不需要重新取得业务批准/s);
   assert.match(reference, /cases\/<run-id>\/<case-id>\.js/);
   assert.match(reference, /execution-claim\.json/);
   assert.match(reference, /RUN_ALREADY_CLAIMED/);
@@ -102,6 +112,7 @@ test('确定性参考保留单一入口、兼容命令和动作语义', () => {
   assert.match(reference, /页面切换.*重新取得当前页/s);
   assert.match(reference, /只重试.*读取.*不重放.*点击.*提交/s);
   assert.match(reference, /持续挂起.*AUTOMATION_READ_TIMEOUT/s);
+  assert.match(reference, /PERSISTENT_SENSITIVE_LITERAL/);
 
   const readOnlyExample = JSON.parse(fs.readFileSync(
     path.join(skillRoot, 'assets/test-spec.example.json'),

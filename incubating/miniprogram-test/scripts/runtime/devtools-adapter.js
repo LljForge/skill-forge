@@ -252,6 +252,12 @@ function createDevtoolsAdapter({
   if (!['explicit', 'environment', 'standard', 'unknown'].includes(cliSource)) {
     throw new Error('cliSource 只能是 explicit、environment、standard 或 unknown');
   }
+  if (!Number.isInteger(routeSettleMs) || routeSettleMs < 0 || routeSettleMs > 10_000) {
+    const error = new Error('routeSettleMs 必须是 0 到 10000 的整数');
+    error.code = 'ADAPTER_OPTION_INVALID';
+    error.category = 'infrastructure';
+    throw error;
+  }
 
   let miniProgram = null;
   const diagnosticEvents = [];
@@ -501,6 +507,7 @@ function createDevtoolsAdapter({
   return {
     kind: 'devtools',
     devtoolsCliSource: cliSource,
+    runtimeConfiguration: Object.freeze({ routeSettleMs }),
     async start() {
       if (miniProgram) throw new Error('开发者工具会话已经启动');
       const runtimeAutomator = automator || loadAutomator();

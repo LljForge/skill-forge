@@ -1,4 +1,4 @@
 interface:
   display_name: "微信小程序测试指导"
-  short_description: "自主侦察小程序场景，并按风险边界交付分层测试证据报告"
-  default_prompt: "使用 $miniprogram-test 自主侦察并测试当前微信小程序功能，交付分层证据报告。"
+  short_description: "交付原生微信小程序测试方案、可读脚本和分层证据报告"
+  default_prompt: "使用 $miniprogram-test 测试当前微信小程序功能，交付测试方案、可读脚本和分层证据报告。"

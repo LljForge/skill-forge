@@ -184,6 +184,57 @@ test('真实开发者工具执行缺少启动授权时在加载 SDK 前阻断', 
   assert.match(result.stderr, /RUNTIME_AUTHORIZATION_REQUIRED/);
 });
 
+test('真实开发者工具执行在加载 SDK 前拒绝无效页面稳定等待', () => {
+  const result = spawnSync(process.execPath, [
+    cli,
+    'run',
+    '--case', '/not-used.js',
+    '--report-dir', '/not-used',
+    '--adapter', 'devtools',
+    '--contract-digest', 'sha256:not-used',
+    '--service-port-confirmed',
+    '--approve-startup-effects',
+    '--route-settle-ms', '10001',
+  ], { encoding: 'utf8' });
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /RUNTIME_OPTION_INVALID/);
+  assert.doesNotMatch(result.stderr, /not-used\.js/);
+});
+
+test('CLI 准备在写入产物前拒绝疑似持久化敏感字面量', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-testing-cli-sensitive-'));
+  const output = path.join(root, 'test-e2e-miniprogram');
+  const specPath = path.join(root, 'spec.json');
+  const sensitiveLiteral = '4111111111111111';
+  fs.writeFileSync(specPath, JSON.stringify({
+    schemaVersion: 1,
+    id: 'TC-CLI-SENSITIVE-001',
+    title: '准备阶段敏感字面量门禁',
+    objective: `使用测试银行卡 ${sensitiveLiteral} 完成流程`,
+    mode: 'read-only',
+    projectPath: '/example/miniprogram',
+    evidenceLevel: 'runtime-ui',
+    screenshotPolicy: 'disabled',
+    stateChanges: [],
+    cleanupPolicy: 'not-applicable',
+    steps: [{ action: 'open', path: '/pages/home/index' }],
+  }, null, 2));
+
+  const result = spawnSync(process.execPath, [
+    cli,
+    'prepare',
+    '--spec', specPath,
+    '--output', output,
+    '--run-id', '20260724T030000',
+  ], { encoding: 'utf8' });
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /PERSISTENT_SENSITIVE_LITERAL/);
+  assert.doesNotMatch(result.stderr, new RegExp(sensitiveLiteral));
+  assert.equal(fs.existsSync(output), false);
+});
+
 test('无效开发者工具 CLI 在加载 SDK 和生成执行结果前阻断', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-testing-cli-path-gate-'));
   const output = path.join(root, 'test-e2e-miniprogram');

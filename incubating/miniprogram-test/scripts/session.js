@@ -61,6 +61,23 @@ function required(values, key) {
   return value;
 }
 
+function optionalBoundedInteger(values, key, { minimum, maximum }) {
+  const value = values[key];
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string'
+    || !/^\d+$/.test(value)
+    || !Number.isSafeInteger(Number(value))
+    || Number(value) < minimum
+    || Number(value) > maximum
+  ) {
+    const error = new Error(`--${key} 必须是 ${minimum} 到 ${maximum} 的整数`);
+    error.code = 'RUNTIME_OPTION_INVALID';
+    throw error;
+  }
+  return Number(value);
+}
+
 function createMemoryAdapter(reportDir) {
   return {
     kind: 'memory',
@@ -148,6 +165,10 @@ async function main() {
         error.code = 'RUNTIME_AUTHORIZATION_REQUIRED';
         throw error;
       }
+      const routeSettleMs = optionalBoundedInteger(values, 'route-settle-ms', {
+        minimum: 0,
+        maximum: 10_000,
+      });
       verifyContractDigest(casePath, contractDigest);
       const testCase = require(casePath);
       const cli = resolveDevtoolsCliPath({ explicitPath: values['cli-path'] });
@@ -158,6 +179,7 @@ async function main() {
         cliPath: cli.path,
         cliSource: cli.source,
         reportDir,
+        routeSettleMs,
       });
     } else {
       throw new Error(`不支持的 Adapter：${adapterName}`);
@@ -219,6 +241,8 @@ main().catch((error) => {
     'UNATTENDED_LEASE_REQUIRED',
     'CONTRACT_DIGEST_REQUIRED',
     'CONTRACT_DIGEST_MISMATCH',
+    'RUNTIME_OPTION_INVALID',
+    'PERSISTENT_SENSITIVE_LITERAL',
     'UNSAFE_ARTIFACT_IDENTIFIER',
     'OUTPUT_ROOT_NOT_ABSOLUTE',
     'PREPARATION_ALREADY_EXISTS',

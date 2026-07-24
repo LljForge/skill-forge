@@ -58,6 +58,39 @@ function assertString(value, field) {
   return value;
 }
 
+function assertNoPersistentSensitiveLiterals(value, field = 'spec', seen = new Set()) {
+  if (typeof value === 'string') {
+    if (
+      field === 'spec.projectPath'
+      || /\.(?:id|commitId|arrangementId|env)$/.test(field)
+    ) return;
+    const containsSensitiveLiteral = (
+      /\b\d{10,19}\b/.test(value)
+      || /\bBearer\s+\S+/i.test(value)
+      || /(?:token|authorization|password|secret|openid|unionid|sessionid|idcard|certid|accountno)\s*[:=：]\s*\S+/i.test(value)
+      || /(?:验证码|校验码|动态码|verification[\s_-]*code|one[\s-]*time[\s-]*(?:code|password)|otp|pin)[^0-9\n]{0,32}\b\d{4,8}\b/i.test(value)
+    );
+    if (containsSensitiveLiteral) {
+      const error = new Error(`${field} 包含疑似持久化敏感字面量；请改用 testData 环境变量在运行时注入`);
+      error.code = 'PERSISTENT_SENSITIVE_LITERAL';
+      error.category = 'artifact-integrity';
+      throw error;
+    }
+    return;
+  }
+  if (!value || typeof value !== 'object' || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => (
+      assertNoPersistentSensitiveLiterals(item, `${field}[${index}]`, seen)
+    ));
+    return;
+  }
+  Object.entries(value).forEach(([key, item]) => (
+    assertNoPersistentSensitiveLiterals(item, `${field}.${key}`, seen)
+  ));
+}
+
 function resolveEvidenceLevels(value) {
   const configured = Array.isArray(value.evidenceLevels) && value.evidenceLevels.length > 0
     ? value.evidenceLevels
@@ -312,6 +345,7 @@ function validateSpec(spec) {
   } else if (commitCount > 0) {
     throw new Error('只有有状态测试可以声明 commit');
   }
+  assertNoPersistentSensitiveLiterals(spec);
 }
 
 function jsString(value) {
@@ -833,6 +867,7 @@ ${executionControl}
 - 执行模式：\`${result.runtime.executionMode}\`
 - Node 引导：\`${result.runtime.nodeBootstrap}\`
 - 开发者工具 CLI 来源：\`${result.runtime.devtoolsCliSource}\`
+- 页面稳定等待：${Number.isInteger(result.runtime.routeSettleMs) ? `\`${result.runtime.routeSettleMs}ms\`` : '`not-applicable`'}
 
 ## 执行契约
 
@@ -1019,6 +1054,11 @@ function createRuntimeInfo(adapter) {
   const devtoolsCliSource = adapterKind === 'devtools'
     ? (allowedCliSources.has(adapter.devtoolsCliSource) ? adapter.devtoolsCliSource : 'unknown')
     : 'not-applicable';
+  const routeSettleMs = adapterKind === 'devtools'
+    && adapter.runtimeConfiguration
+    && Number.isInteger(adapter.runtimeConfiguration.routeSettleMs)
+    ? adapter.runtimeConfiguration.routeSettleMs
+    : null;
   return {
     skillVersion: readSkillVersion(),
     nodeVersion: process.version,
@@ -1026,6 +1066,7 @@ function createRuntimeInfo(adapter) {
     adapter: adapterKind,
     executionMode,
     devtoolsCliSource,
+    routeSettleMs,
   };
 }
 

@@ -128,6 +128,7 @@ test('开发者工具 Adapter 隐藏连接、元素操作、截图和关闭细�
 
   assert.equal(adapter.kind, 'devtools');
   assert.equal(adapter.devtoolsCliSource, 'standard');
+  assert.deepEqual(adapter.runtimeConfiguration, { routeSettleMs: 0 });
   await adapter.start();
   await adapter.open('/pages/bank-card/create');
   await adapter.arrangePageData({ showAddCardDialog: true });
@@ -916,6 +917,24 @@ test('开发者工具 Adapter 拒绝非枚举 CLI 来源，避免路径或任意
     cliSource: '/secret/custom/path',
     reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
   }), /cliSource 只能是/);
+});
+
+test('开发者工具 Adapter 只接受有界整数页面稳定等待', () => {
+  for (const routeSettleMs of [-1, 10001, 1.5, '2000']) {
+    assert.throws(
+      () => createDevtoolsAdapter({
+        projectPath: '/example/miniprogram',
+        cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+        reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+        routeSettleMs,
+      }),
+      (error) => {
+        assert.equal(error.code, 'ADAPTER_OPTION_INVALID');
+        assert.equal(error.category, 'infrastructure');
+        return true;
+      },
+    );
+  }
 });
 
 test('文本和可见性断言失败具有明确错误码且不触发业务操作', async () => {

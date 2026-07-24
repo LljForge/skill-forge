@@ -340,6 +340,45 @@ test('准备只读会话只生成方案、可读脚本和报告目录', () => {
   );
 });
 
+test('准备阶段在写入产物前拒绝疑似持久化敏感字面量', () => {
+  for (const [id, change] of [
+    ['card', { objective: '使用测试银行卡 4111111111111111 完成绑定' }],
+    ['code', { preconditions: ['模拟验证码默认值为 654321'] }],
+    ['credential', { openQuestions: ['authorization: runtime-secret-value'] }],
+  ]) {
+    const outputRoot = path.join(temporaryOutput(), 'test-e2e-miniprogram');
+    assert.throws(
+      () => prepareSession({
+        spec: {
+          ...readOnlySpec,
+          ...change,
+          id: `TC-PERSISTENT-SENSITIVE-${id}`,
+        },
+        outputRoot,
+        runId: `20260724T020000-${id}`,
+      }),
+      (error) => {
+        assert.equal(error.code, 'PERSISTENT_SENSITIVE_LITERAL');
+        assert.doesNotMatch(error.message, /4111111111111111|654321|runtime-secret-value/);
+        return true;
+      },
+    );
+    assert.equal(fs.existsSync(outputRoot), false);
+  }
+
+  const prepared = prepareSession({
+    spec: {
+      ...readOnlySpec,
+      id: 'TC-PERSISTENT-SENSITIVE-CONTROL',
+      objective: '按运行时数据唯一选择尾号 9868 的测试项',
+      preconditions: ['测试日期为 20260724'],
+    },
+    outputRoot: temporaryOutput(),
+    runId: '20260724T020000-control',
+  });
+  assert.ok(fs.existsSync(prepared.casePath));
+});
+
 test('运行时数据选择写入绑定契约但不持久化真实值', async () => {
   const outputRoot = temporaryOutput();
   const prepared = prepareSession({
@@ -1375,6 +1414,7 @@ test('报告保留分层证据、CLI 来源并明确未验证的后台层级', a
     runId: '20260721T100004',
   });
   const adapter = createAdapter({ kind: 'devtools', devtoolsCliSource: 'standard' });
+  adapter.runtimeConfiguration = { routeSettleMs: 2000 };
 
   const result = await runPrepared(prepared, {
     adapter,
@@ -1388,11 +1428,12 @@ test('报告保留分层证据、CLI 来源并明确未验证的后台层级', a
   assert.equal(result.runtime.adapter, 'devtools');
   assert.equal(result.runtime.executionMode, 'real-devtools');
   assert.equal(result.runtime.devtoolsCliSource, 'standard');
+  assert.equal(result.runtime.routeSettleMs, 2000);
   assert.equal(result.runtime.nodeBootstrap, 'current-process');
   assert.equal(result.executionStatus, 'passed');
   assert.equal(result.businessOutcome, 'verified');
   assert.equal(result.runtime.nodeVersion, process.version);
-  assert.match(result.runtime.skillVersion, /^0\.(10|11|12|13|14|15|16|17)\./);
+  assert.match(result.runtime.skillVersion, /^0\.(10|11|12|13|14|15|16|17|18)\./);
   assert.equal(result.supplementalChecks.length, 2);
   assert.equal(result.contract.preparedDigest, result.contract.actualDigest);
   assert.equal(result.contract.approvedDigest, null);
@@ -1405,6 +1446,7 @@ test('报告保留分层证据、CLI 来源并明确未验证的后台层级', a
   assert.match(report, /执行环境/);
   assert.match(report, /real-devtools/);
   assert.match(report, /开发者工具 CLI 来源：`standard`/);
+  assert.match(report, /页面稳定等待：`2000ms`/);
   assert.match(report, /Node 引导：`current-process`/);
   assert.match(report, /补充检查.*2\/2 通过/s);
   assert.match(report, /执行契约/);
@@ -1413,6 +1455,7 @@ test('报告保留分层证据、CLI 来源并明确未验证的后台层级', a
   assert.match(htmlReport, /开发者工具 CLI 来源：`standard`/);
   const structuredReport = JSON.parse(fs.readFileSync(path.join(prepared.reportDir, 'result.json'), 'utf8'));
   assert.equal(structuredReport.runtime.devtoolsCliSource, 'standard');
+  assert.equal(structuredReport.runtime.routeSettleMs, 2000);
 });
 
 test('Adapter 启动权限失败不冒充业务失败并保留机器错误码', async () => {
