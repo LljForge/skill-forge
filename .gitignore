@@ -1,0 +1,2 @@
+# 实测 / eval 产物——归档即弃,且含被测的别家仓(如 GMZB)源码派生信息(file:line、结构),不入本 skill 仓
+.eval/

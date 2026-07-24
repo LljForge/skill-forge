@@ -17,7 +17,7 @@
 五阶段,每阶段结束**暂停**等用户确认。产物落本次改动目录 `docs/recon-driven-dev/<YYYY-MM-DD>-<change-name>/`,收尾时连目录一起归档进 `docs/recon-driven-dev/_archived/`。
 
 ```
-① 定向分析   一句话粗需求 → 钻落点 + 消费面(全集) → directed-report.md
+① 定向分析   一句话粗需求 → 钻落点 + 消费面 → directed-report.md
              ⏸ 主会话实测门(① 自守、防空转的真牙)
 ② 需求+设计  据①,内联对话澄清需求与设计 → requirements.md + design.md
              ⏸ → ⏸ 评审决策点(据 ①② 信号给建议、用户拍板)
@@ -39,7 +39,7 @@ recon-driven-dev/
 ├── README.md                   # 本文件 · 总览与导航
 └── references/
     ├── directed-analysis.md    # ① 细则(派发路由 + 主会话实测门 + 封存边界)
-    ├── recon-agent.md          # ① 定向侦查 sub-agent 本体(四样契约单一权威)
+    ├── recon-agent.md          # ① 定向侦查 sub-agent 本体(交付契约单一权威)
     ├── requirements-design.md  # ② 细则(对话契约 + 必覆盖清单 + 评审决策点判据)
     ├── review-agent.md         # ③ 评审 sub-agent 本体(三维度判据单一权威)
     ├── code-reviewer.md        # ⑤ 整支代码评审 sub-agent 本体(两轴判据单一权威)
