@@ -170,9 +170,8 @@
       ]
     },
     {
-      "action": "expectDiagnostic",
-      "kind": "toast",
-      "messageIncludes": "操作成功"
+      "action": "expectVisible",
+      "target": ".business-result-record"
     },
     {
       "action": "screenshot",

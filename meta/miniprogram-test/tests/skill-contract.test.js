@@ -144,6 +144,14 @@ test('确定性参考保留单一入口、兼容命令和动作语义', () => {
   assert.match(sessionScript, /approve-unattended/);
 });
 
+test('确定性参考限制编译树重复文案点击并优先限定候选集合', () => {
+  const reference = fs.readFileSync(runtimeReferencePath, 'utf8');
+  assert.match(reference, /父子节点.*重复暴露.*文案/s);
+  assert.match(reference, /全页面文本.*tap/s);
+  assert.match(reference, /限定.*候选集合.*tapByRuntimeData/s);
+  assert.match(reference, /只读探针.*唯一性/s);
+});
+
 test('有状态参考保留批准、一次执行、未知结果和无人值守边界', () => {
   const reference = fs.readFileSync(statefulReferencePath, 'utf8');
   assert.match(reference, /发送验证码与确认提交是两个独立提交点/);
@@ -172,6 +180,24 @@ test('有状态参考保留批准、一次执行、未知结果和无人值守�
   ));
   assert.equal(reconciliationExample.schemaVersion, 1);
   assert.equal(reconciliationExample.commitEffect, 'applied');
+});
+
+test('有状态结果优先使用认证业务后态且不让瞬时诊断阻断强证据', () => {
+  const reference = fs.readFileSync(statefulReferencePath, 'utf8');
+  assert.match(reference, /认证业务.*后态.*优先/s);
+  assert.match(reference, /Toast.*补充诊断/s);
+  assert.match(reference, /目标本身.*Toast.*硬断言/s);
+  assert.match(reference, /诊断事件.*未知.*只读对账/s);
+
+  const statefulExample = JSON.parse(fs.readFileSync(statefulExamplePath, 'utf8'));
+  const finalCommitIndex = statefulExample.steps.findIndex((step) => (
+    step.commitId === 'submit-business-change'
+  ));
+  const finalSteps = statefulExample.steps.slice(finalCommitIndex + 1);
+  assert.ok(finalSteps.some((step) => (
+    step.action === 'expectText' || step.action === 'expectVisible'
+  )));
+  assert.equal(finalSteps.some((step) => step.action === 'expectDiagnostic'), false);
 });
 
 test('确定性命令后按固定字段有界收尾', () => {
