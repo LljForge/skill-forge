@@ -23,7 +23,7 @@ description: 开发任务的自包含五阶段流水线(定向分析→需求+�
              ⏸
 ④ 写计划     拆 tasks.md(曳光弹切片 + 右尺寸 + 验收/依赖序)
              ⏸ 审计划   →   ⏸ 执行方式(内联 / 子 agent)
-⑤ 实施       两分支 gates(clean-baseline / ISOLATE / TDD / per-task 评审)+ 收尾前整支评审
+⑤ 实施       两分支 gates(ISOLATE / clean-baseline / TDD / per-task 评审)+ 收尾前整支评审
              ⏸ FINISH 收口菜单   →   ⏸ 归档
 ```
 
@@ -104,7 +104,7 @@ AI 直接为本次改动定个 kebab-case 短名(无需问用户),冠以当天�
 
 细则(两条执行分支 gates / 非显性陷阱块 / 实施前冲突预检 / 收尾前整支评审 / 文件交接 / 进度账本)见 [`references/implementation.md`](references/implementation.md)。脊柱点名几个非默认硬闸:
 
-- **两分支共有硬闸**:clean-baseline、ISOLATE(优先原生 worktree 工具、从当前 HEAD 切、`<type>/<change-name>` 分支名)、**在 ② 预先约定的测试缝隙上写失败测试**(TDD)、per-task 两阶段评审(spec 符合 + 代码质量)。
+- **两分支共有硬闸**:ISOLATE(优先原生 worktree 工具、从当前 HEAD 切、`<type>/<change-name>` 分支名)、clean-baseline、**在 ② 预先约定的测试缝隙上写失败测试**(TDD)、per-task 两阶段评审(spec 符合 + 代码质量)。
 - **实施前**:先做「计划 ↔ 全局约束 ↔ 评审 rubric」的冲突预检——**一次批量问**用户、**扫净则静默继续**。
 - **收尾前**:派隔离子 agent 跑 [`code-reviewer.md`](references/code-reviewer.md) 做整支代码评审(Standards + Spec 两轴),无隔离能力降级主会话自跑——**派/降级只看隔离能力,与 ④ 选的执行分支正交**。
 - **⏸ FINISH** 收口菜单(本地合并 / push+PR / 保留原样 / 保留分支·回收 worktree / 丢弃) → **⏸ 归档**(本次目录移进 `_archived/`)。
