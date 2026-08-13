@@ -154,6 +154,8 @@ Skill 位置:`/Users/lilongjian/Projects/AI/skill-forge/skills/recon-driven-dev`
 rubric 核 → 回填 meta/recon-driven-dev/EVAL-COVERAGE.md、采纳的沉
 meta/recon-driven-dev/CHANGELOG.md。
 
+注意：改 skill 之前需要先与我讨论确认再动手，不要直接改。
+
 改进点清单:<贴上一步产出的 improvements.md 路径或内容>
 ```
 
