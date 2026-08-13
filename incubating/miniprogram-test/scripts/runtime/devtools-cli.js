@@ -23,7 +23,7 @@ function resolveDevtoolsCliPath({
       error.code = 'DEVTOOLS_CLI_INVALID';
       throw error;
     }
-    return { path: explicitPath, source: 'argument' };
+    return { path: explicitPath, source: 'explicit' };
   }
   const environmentPath = env.WECHAT_DEVTOOLS_CLI;
   if (typeof environmentPath === 'string' && environmentPath.length > 0) {

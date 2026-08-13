@@ -168,6 +168,9 @@ test('有状态参考保留批准、一次执行、未知结果和无人值守�
   assert.match(reference, /finalize-interrupted/);
   assert.match(reference, /commitEffect/);
   assert.match(reference, /reconciledBusinessOutcome/);
+  assert.match(reference, /刷脸.*人工步骤前.*正常收尾/s);
+  assert.match(reference, /新的 `run-id`.*独立.*只读后态验证/s);
+  assert.match(reference, /不复用.*原报告目录.*不把用户操作.*Agent.*提交.*UI 尝试/s);
 
   const unattendedExample = JSON.parse(fs.readFileSync(unattendedExamplePath, 'utf8'));
   assert.equal(unattendedExample.executionControl.supervision, 'unattended');

@@ -78,6 +78,12 @@ function isColdStartHandshakeError(error) {
   return message.includes("reading 'split'") || message.includes("property 'split'");
 }
 
+function isPortConflictError(error) {
+  return /^Port \d+ is in use, please specify another port$/.test(
+    String(error && error.message || ''),
+  );
+}
+
 function looksLikeSelector(target) {
   return /^[.#[]/.test(target)
     || target.includes(' ')
@@ -504,6 +510,25 @@ function createDevtoolsAdapter({
     throw error;
   }
 
+  async function launchOnPort(runtimeAutomator, port) {
+    try {
+      return await withTimeout(runtimeAutomator.launch({
+        cliPath,
+        projectPath,
+        port,
+        timeout: timeoutMs,
+      }), timeoutMs, `开发者工具自动化连接超过 ${timeoutMs}ms`);
+    } catch (error) {
+      if (!isColdStartHandshakeError(error)) throw error;
+      await wait(coldStartDelayMs);
+      return withTimeout(
+        runtimeAutomator.connect({ wsEndpoint: `ws://127.0.0.1:${port}` }),
+        coldStartTimeoutMs,
+        `开发者工具冷启动握手恢复超过 ${coldStartTimeoutMs}ms`,
+      );
+    }
+  }
+
   return {
     kind: 'devtools',
     devtoolsCliSource: cliSource,
@@ -511,22 +536,13 @@ function createDevtoolsAdapter({
     async start() {
       if (miniProgram) throw new Error('开发者工具会话已经启动');
       const runtimeAutomator = automator || loadAutomator();
-      const port = await portResolver();
+      let port = await portResolver();
       try {
-        miniProgram = await withTimeout(runtimeAutomator.launch({
-          cliPath,
-          projectPath,
-          port,
-          timeout: timeoutMs,
-        }), timeoutMs, `开发者工具自动化连接超过 ${timeoutMs}ms`);
+        miniProgram = await launchOnPort(runtimeAutomator, port);
       } catch (error) {
-        if (!isColdStartHandshakeError(error)) throw error;
-        await wait(coldStartDelayMs);
-        miniProgram = await withTimeout(
-          runtimeAutomator.connect({ wsEndpoint: `ws://127.0.0.1:${port}` }),
-          coldStartTimeoutMs,
-          `开发者工具冷启动握手恢复超过 ${coldStartTimeoutMs}ms`,
-        );
+        if (!isPortConflictError(error)) throw error;
+        port = await portResolver(port + 1);
+        miniProgram = await launchOnPort(runtimeAutomator, port);
       }
       await enableDiagnostics(miniProgram);
     },

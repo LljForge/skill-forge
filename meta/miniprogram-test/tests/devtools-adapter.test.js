@@ -157,6 +157,60 @@ test('开发者工具 Adapter 隐藏连接、元素操作、截图和关闭细�
   assert.ok(fs.existsSync(path.join(reportDir, screenshot)));
 });
 
+test('启动端口在探测后被占用时换用下一个可用端口', async () => {
+  const resolverInputs = [];
+  const launchPorts = [];
+  const miniProgram = { close: async () => {} };
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async ({ port }) => {
+        launchPorts.push(port);
+        if (launchPorts.length === 1) {
+          throw new Error(`Port ${port} is in use, please specify another port`);
+        }
+        return miniProgram;
+      },
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async (startPort = 9420) => {
+      resolverInputs.push(startPort);
+      return startPort;
+    },
+    timeoutMs: 1000,
+  });
+
+  await adapter.start();
+  await adapter.stop();
+
+  assert.deepEqual(resolverInputs, [9420, 9421]);
+  assert.deepEqual(launchPorts, [9420, 9421]);
+});
+
+test('启动端口连续两次被占用时停止并保留第二次错误', async () => {
+  const launchPorts = [];
+  const adapter = createDevtoolsAdapter({
+    automator: {
+      launch: async ({ port }) => {
+        launchPorts.push(port);
+        throw new Error(`Port ${port} is in use, please specify another port`);
+      },
+    },
+    projectPath: '/example/miniprogram',
+    cliPath: '/Applications/wechatwebdevtools.app/Contents/MacOS/cli',
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-adapter-')),
+    portResolver: async (startPort = 9420) => startPort,
+    timeoutMs: 1000,
+  });
+
+  await assert.rejects(
+    adapter.start(),
+    (error) => error.message === 'Port 9421 is in use, please specify another port',
+  );
+  assert.deepEqual(launchPorts, [9420, 9421]);
+});
+
 test('运行时数据选择支持嵌套组件的精确与唯一尾号匹配', async () => {
   const taps = [];
   const item = (text, name) => ({

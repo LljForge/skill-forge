@@ -5,6 +5,7 @@ const path = require('node:path');
 const test = require('node:test');
 const skillRoot = require('./skill-root');
 
+const { createDevtoolsAdapter } = require(path.join(skillRoot, 'scripts/runtime/devtools-adapter'));
 const { resolveDevtoolsCliPath } = require(path.join(skillRoot, 'scripts/runtime/devtools-cli'));
 
 test('显式开发者工具 CLI 绝对路径具有最高优先级', () => {
@@ -18,8 +19,25 @@ test('显式开发者工具 CLI 绝对路径具有最高优先级', () => {
 
   assert.deepEqual(resolved, {
     path: explicitPath,
-    source: 'argument',
+    source: 'explicit',
   });
+});
+
+test('显式 CLI 解析结果可直接交给开发者工具 Adapter', () => {
+  const explicitPath = '/custom/wechat-devtools/cli';
+  const resolved = resolveDevtoolsCliPath({
+    explicitPath,
+    env: {},
+    platform: 'darwin',
+    probeFile: (candidate) => candidate === explicitPath,
+  });
+
+  assert.doesNotThrow(() => createDevtoolsAdapter({
+    projectPath: '/example/miniprogram',
+    cliPath: resolved.path,
+    cliSource: resolved.source,
+    reportDir: fs.mkdtempSync(path.join(os.tmpdir(), 'miniprogram-devtools-cli-adapter-')),
+  }));
 });
 
 test('环境变量在没有显式参数时提供开发者工具 CLI', () => {

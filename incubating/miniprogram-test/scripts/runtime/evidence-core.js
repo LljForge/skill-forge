@@ -8,6 +8,7 @@ const METHODS = new Set([
   'read-only-ui',
   'read-only-api',
   'read-only-database',
+  'read-only-backend',
   'read-only-external',
   'manual-review',
 ]);
@@ -152,4 +153,3 @@ module.exports = {
   createEvidenceTools,
   sha256File,
 };
-
