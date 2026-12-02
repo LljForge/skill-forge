@@ -130,6 +130,13 @@ Skill 位置：/Users/lilongjian/Projects/AI/skill-forge/incubating/model-aware-
 开发任务：<在这里写这次要做什么>
 ```
 
+「开发任务」一行的写法示例：
+
+- 日常任务：`开发任务：<需求或缺陷描述；已登记的问题附上 docs/issues/ 下的文件路径>`
+- 种子提炼：`开发任务：从本项目已有资料初始化术语表和 ADR（种子提炼）。` 下一行加 `本批范围：<本批领域>；<其余领域>留到下一批。`，范围从项目自己的计划文档里取。
+
+用 Codex 跑时先关掉记忆，避免带入旧会话里未经确认的结论：`codex --disable memories -c memories.use_memories=false`。
+
 **打磨会话**（在 skill-forge 仓里开）：
 
 ```text
