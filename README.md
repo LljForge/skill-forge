@@ -30,6 +30,8 @@ skill-forge/
 
 未上线的 skill 放这里，CLI 看不到、装不了。**成熟一个、`git mv incubating/<名> skills/<名>` 一个 = 「毕业上线」闸。**
 
+`model-aware-dev` 正在[孵化](incubating/model-aware-dev/SKILL.md)：`recon-driven-dev` 的轻量版（一份任务文档、两个必停点），开始时读项目术语表和 ADR，收尾回写；与 `recon-driven-dev` 独立并存，尚未发布。
+
 ⚠️ 本地 `~/.claude/skills` 若有指向 `incubating/` 里 skill 的软链接，毕业时需对应重指。
 
 ### `meta/` = 元层账（不随装分发）
