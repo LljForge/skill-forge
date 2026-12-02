@@ -68,4 +68,4 @@ done
 | module-spec-baseline | `incubating/` | CHANGELOG |
 | test-case-design | `incubating/` | CHANGELOG · BACKLOG |
 | miniprogram-test | `incubating/` | MAINTAINING · BACKLOG · COVERAGE · CHANGELOG · HANDOFF · STATE |
-| model-aware-dev | `incubating/` | MAINTAINING · CHANGELOG（recon-driven-dev 的轻量版；读写项目术语表与 ADR） |
+| model-aware-dev | `incubating/` | MAINTAINING（含自进化协议与启动提示词）· COVERAGE · BACKLOG · CHANGELOG（recon-driven-dev 的轻量版；读写项目术语表与 ADR；原始运行报告 `runs/` 不入库） |

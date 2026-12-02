@@ -1,2 +1,5 @@
 # 实测 / eval 产物——归档即弃,且含被测的别家仓(如 GMZB)源码派生信息(file:line、结构),不入本 skill 仓
 .eval/
+
+# model-aware-dev 原始运行报告——含被测业务项目的细节，打磨后即删，不入本仓（提炼后的去敏结论记入同目录账本）
+meta/model-aware-dev/runs/
