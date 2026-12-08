@@ -107,7 +107,7 @@ grep -rnE "meta/|MAINTAINING|CHANGELOG|COVERAGE|BACKLOG|/Users/|~/" incubating/m
 
 - COVERAGE.md 中标为“主要”的路径都被真实运行触发过。
 - 连续 2 次真实运行没有出现新的 Skill 缺陷。
-- 路径表中没有标 ⚠ 的行（即没有未处理的缺陷）。
+- 路径表中没有标 ⚠ 的行（即没有未处理的缺陷）。标 ⚠→已修 的不算：已修的分支要等任务恰好走到才能复验，冷门分支可能长期等不到；修错或修出新问题会表现为新缺陷，由上一条兜住。
 
 毕业前可以用 skill-tempering 做一次静态体检。日常闭环不用它。
 
